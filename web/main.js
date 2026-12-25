@@ -191,19 +191,27 @@ $('sound').onclick = () => { loud = !loud; $('sound').textContent = loud ? 'Purr
 // ---- Size and speed. The canvas always has the screen's own pixels, or the browser would blur it.
 let exact = null; try { new ResizeObserver(([r]) => { const b = r.devicePixelContentBoxSize?.[0]; exact = b ? [b.inlineSize, b.blockSize] : null; }).observe(canvas, { box: 'device-pixel-content-box' }); } catch { /* use the page size */ }
 const density = () => Math.min(devicePixelRatio || 1, 4), full = () => { const r = devicePixelRatio || 1, page = [canvas.clientWidth * r, canvas.clientHeight * r], good = exact && exact.every((v, i) => Math.abs(v - page[i]) < 2); return (good ? exact : page).map((v) => Math.max(2, Math.round(v * density() / r))); };
-// Each step down draws fewer pixels, never under 1.5 for each page pixel, and fewer hairs, each a little wider.
-const LEVELS = [[1, 1], [1, 0.72], [0.83, 0.7], [0.7, 0.62], [0.58, 0.55], [0.5, 0.45]].map(([k, share]) => [Math.max(Math.min(density(), 1.5), density() * k), share]), SLOW = 24;
-const fixed = Q.has('level'); let level = Math.min(LEVELS.length - 1, fixed ? +Q.get('level') : phone ? 1 : 0), sum = 0, count = 0, skip = 1, calm = 0, trial = null, stuck = false, topped = false;
-const step = (to, avg) => { trial = { from: level, avg }; level = to; skip = 1; calm = 0; };
-function pace(ms) {
-  sum += ms; if (++count < 60) return; const avg = sum / count; sum = count = 0; if (skip) return void skip--;
-  if (trial) { const up = level < trial.from; if (up ? avg > Math.max(18.5, trial.avg * 1.12) : avg > trial.avg * 0.92) { level = trial.from; skip = 1; up ? (topped = true) : (stuck = true); } trial = null; return; }
-  if (avg > SLOW && level < LEVELS.length - 1 && !stuck) { topped = true; step(level + 1, avg); } else if (avg < 17.6 && level > 0 && !topped && ++calm > 2) step(level - 1, avg);
+// Each level: how many pixels for each page pixel, and what share of the hairs. Fewer hairs are each a little wider.
+const LEVELS = phone ? [[3, 0.72], [2.5, 0.65], [2, 0.55], [1.7, 0.45], [1.5, 0.36], [1.25, 0.28]].filter(([d], i) => i > 1 || d <= density()) : [[1, 1], [1, 0.72], [0.83, 0.7], [0.7, 0.62], [0.58, 0.55], [0.5, 0.45]].map(([k, share]) => [Math.max(Math.min(density(), 1.5), density() * k), share]);
+// Picks how much to draw. It steps down until the frame rate holds, two at a time when far off. Screens
+// only show whole frames, so one step may change nothing: judge the whole way down, not each step. If even
+// the last level is no faster, something else sets the pace (such as a battery saver), so go back up.
+function pacer(levels, at, slow) {
+  let sum = 0, n = 0, skip = 40, calm = 0, need = 3, up = false, stuck = false, from = null;
+  const go = (to) => { at = to; skip = 12; calm = 0; };
+  return { levels, get at() { return at; }, get now() { return levels[at]; }, feed(ms) {
+    if (skip > 0) return void skip--; sum += ms; if (++n < 12 || sum < 600) return; const avg = sum / n; sum = n = 0;
+    if (up) { up = false; if (avg > slow) { need *= 4; return go(at + 1); } }
+    if (avg > slow) { calm = 0; if (stuck) return; from ??= { at, avg };
+      if (at < levels.length - 1) go(Math.min(levels.length - 1, at + (avg > slow * 1.6 ? 2 : 1))); else if (avg > from.avg * 0.9) { stuck = true; go(from.at); }
+    } else { from = null; if (avg < 17.6 && at > 0 && ++calm >= need) { up = true; go(at - 1); } }
+  } };
 }
+const fixed = Q.has('level'), pace = pacer(LEVELS, Math.min(LEVELS.length - 1, fixed ? +Q.get('level') : phone ? LEVELS.length - 4 : 0), phone ? 20 : 24);
 
 // ---- Loop
-const tick = (dt, w, h) => { const [W, H] = w ? [w, h] : full(), [d, share] = LEVELS[level], k = w ? 1 : Math.min(1, d / density()); w = Math.max(2, Math.round(W * k)); h = Math.max(2, Math.round(H * k)); pack(); f32(inp, 16)[9] = w / h; e.g_live(life, lifeN, shape, shapeN, inp, 16, dt); at.dx = at.dy = at.zoom = 0; at.view = -1; if (jaw === 1) jaw = 0; const s = f32(life, lifeN); breath = purr(s[29], s[25]); if (document.body.classList.contains('open')) dial(); render(w, h, share, W, H); };
-let then = 0; const loop = (now) => { requestAnimationFrame(loop); const dt = Math.min(0.1, (now - (then || now)) / 1000); if (!fixed && then && dt < 0.1) pace(now - then); then = now; tick(dt); };
-window.app = { e, gl, tick, at, show, sound: () => ({ audio, tape, volume, played, breaths, breath }), life: () => f32(life, lifeN), info: () => ({ level: LEVELS[level], levels: LEVELS.length, drawn, wide: [...f32(pickInfo, 2)], hairN, whiskN, solids, madeIn, verts: meshes.map((m) => m.n / 3), SAMPLES, err: gl.getError() }), gpu: () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)), coat: (i) => (look = i), wind: breeze, air, jaw: (v) => (jaw = v) };
+const tick = (dt, w, h) => { const [W, H] = w ? [w, h] : full(), [d, share] = pace.now, k = w ? 1 : Math.min(1, d / density()); w = Math.max(2, Math.round(W * k)); h = Math.max(2, Math.round(H * k)); pack(); f32(inp, 16)[9] = w / h; e.g_live(life, lifeN, shape, shapeN, inp, 16, dt); at.dx = at.dy = at.zoom = 0; at.view = -1; if (jaw === 1) jaw = 0; const s = f32(life, lifeN); breath = purr(s[29], s[25]); if (document.body.classList.contains('open')) dial(); render(w, h, share, W, H); };
+let then = 0; const loop = (now) => { requestAnimationFrame(loop); const dt = Math.min(0.1, (now - (then || now)) / 1000); if (!fixed && then && dt < 0.1 && !document.hidden) pace.feed(now - then); then = now; tick(dt); };
+window.app = { e, gl, tick, at, show, sound: () => ({ audio, tape, volume, played, breaths, breath }), life: () => f32(life, lifeN), info: () => ({ level: pace.now, at: pace.at, levels: LEVELS.length, drawn, wide: [...f32(pickInfo, 2)], hairN, whiskN, solids, madeIn, verts: meshes.map((m) => m.n / 3), SAMPLES, err: gl.getError() }), gpu: () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)), coat: (i) => (look = i), wind: breeze, air, jaw: (v) => (jaw = v) };
 tick(0.016); $('load').classList.add('gone'); setTimeout(() => $('hint').classList.add('gone'), 9000);
 if (!Q.has('manual')) requestAnimationFrame(loop);

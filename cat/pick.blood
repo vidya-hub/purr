@@ -133,6 +133,10 @@ pub fn g_pick(s: [f32], b: [f32], n: u32, budget: u32, high: f32, mut o: [f32], 
         want[i] = m
         sum += m
     }
+    // Every patch in view gets at least one bundle, whatever the budget, or it would be bald.
+    let seen = 0.0f32
+    for i in 0..n.to_u64() { if want[i] > 0.0 { seen += 1.0 } }
+    let most = maxf(budget.to_f32(), seen)
     // The largest share of every wish that still fits the budget, counting whole patches.
     let lo = 0.0f32
     let k = 1.0f32
@@ -140,14 +144,14 @@ pub fn g_pick(s: [f32], b: [f32], n: u32, budget: u32, high: f32, mut o: [f32], 
     for step in 0..12u64 {
         let c2 = 0.0f32
         for i in 0..n.to_u64() { if want[i] > 0.0 { c2 += std.f32.ceil(maxf(0.34, want[i] * k)) } }
-        if c2 <= budget.to_f32() { lo = k; if step == 0 { break } } else { hi = k }
+        if c2 <= most { lo = k; if step == 0 { break } } else { hi = k }
         k = (lo + hi) * 0.5f32
     }
     k = lo
     info[0] = 1.0
     info[1] = sum
     let u = 0u64
-    let room = minf(budget.to_f32(), (o.len() / 4).to_f32()).to_u64()
+    let room = minf(most, (o.len() / 4).to_f32()).to_u64()
     for i in 0..n.to_u64() {
         if want[i] <= 0.0 { continue }
         let m = maxf(0.34, want[i] * k)
