@@ -1,0 +1,155 @@
+namespace cat
+
+/// The eyeball: a globe with the clear dome of the cornea standing out in front. Half a ball is enough.
+@export("g_eye")
+pub fn g_eye(mut v: [f32], mut ix: [u32]) -> u32 {
+    let rings = 40u64
+    let turns = 56u64
+    let n = 0u64
+    for i in 0..(rings + 1) {
+        let a = i.to_f32() / rings.to_f32()
+        let th = a * 1.9f32
+        for j in 0..turns {
+            let ph = j.to_f32() / turns.to_f32() * TAU
+            let d = v3(sinf(th) * cosf(ph), sinf(th) * sinf(ph), cosf(th))
+            // Where this direction leaves the globe (0.99) and the corneal sphere (0.783, 0.406 forward).
+            let b = d.z * 0.406f32
+            let disc = b * b - 0.406f32 * 0.406f32 + 0.783f32 * 0.783f32
+            let r = maxf(0.99, b + sqrtf(maxf(0.0, disc)))
+            v[n] = d.x * r
+            v[n + 1] = d.y * r
+            v[n + 2] = d.z * r
+            n += 3
+        }
+    }
+    let k = 0u64
+    for i in 0..rings { for j in 0..turns {
+        let a = (i * turns + j).to_u32()
+        let b = (i * turns + (j + 1) % turns).to_u32()
+        let t = turns.to_u32()
+        ix[k] = a; ix[k + 1] = a + t; ix[k + 2] = b; ix[k + 3] = b; ix[k + 4] = a + t; ix[k + 5] = b + t
+        k += 6
+    } }
+    k.to_u32()
+}
+
+/// Whiskers in the hair layout: four rows a side on the muzzle, a few over each eye.
+@export("g_whiskers")
+pub fn g_whiskers(s: [f32], solids: u32, mut o: [f32]) -> u32 {
+    let n = solids.to_u64()
+    let c = 0u64
+    let r = Rng { s: 5u32 }
+    let rows: [u64; 4] = [3u64, 4u64, 4u64, 3u64]
+    for side in 0..2u64 {
+        let m = if side == 0 { 1.0f32 } else { -1.0f32 }
+        for row in 0..4u64 { for i in 0..rows[row] {
+            let a = i.to_f32()
+            let y = -0.98f32 - 0.27f32 * row.to_f32() + 0.05f32 * a
+            let p = head(m * (0.88f32 + 0.27f32 * a), y, 4.9f32 - 0.33f32 * a)
+            for _k in 0..6u64 { p = p.mad(slope(s, n, p, 0.05), -skin(s, n, p)) }
+            let up = 0.30f32 - 0.22f32 * row.to_f32() + 0.05f32 * r.next()
+            hair_out(mut o, c, p, v3(m, up, 0.30f32 - 0.27f32 * a + 0.06f32 * r.next()).norm(), v3(0.0, 1.0, 0.0), 4.2f32 + 1.0f32 * a + 0.8f32 * r.next())
+            c += 1
+        } }
+        for i in 0..3u64 {
+            let a = i.to_f32()
+            let p = head(m * (1.55f32 + 0.30f32 * a), 1.75, 3.2)
+            for _k in 0..6u64 { p = p.mad(slope(s, n, p, 0.05), -skin(s, n, p)) }
+            hair_out(mut o, c, p, v3(m * (0.35f32 + 0.3f32 * a), 1.0, 0.45).norm(), v3(0.0, 0.3, -0.6), 2.1f32 + 0.8f32 * r.next())
+            c += 1
+        }
+    }
+    let used = c
+    while c < 64 { for q in 0..16u64 { o[c * 16 + q] = 0.0 }; c += 1 }
+    used.to_u32()
+}
+fn hair_out(mut o: [f32], i: u64, p: V3, d: V3, n: V3, len: f32) {
+    let w = i * 16
+    for q in 0..16u64 { o[w + q] = 0.0 }
+    o[w] = p.x
+    o[w + 1] = p.y
+    o[w + 2] = p.z
+    o[w + 3] = len
+    o[w + 4] = d.x
+    o[w + 5] = d.y
+    o[w + 6] = d.z
+    o[w + 7] = 63.2
+    o[w + 8] = n.x
+    o[w + 9] = n.y
+    o[w + 10] = n.z
+    o[w + 12] = 0.999
+    o[w + 15] = 0.9
+}
+
+/// How open the sky is at each point of the floor, 80 cm across.
+@export("g_ground")
+pub fn g_ground(s: [f32], solids: u32, n: u32, mut o: [u8]) {
+    let c = solids.to_u64()
+    let w = n.to_u64()
+    for j in 0..w { for i in 0..w {
+        let p = v3(((i.to_f32() + 0.5f32) / w.to_f32() - 0.5f32) * 80.0f32, 0.0, ((j.to_f32() + 0.5f32) / w.to_f32() - 0.5f32) * 80.0f32)
+        let open = 1.0f32
+        let r = 0.8f32
+        for _k in 0..5u64 {
+            open -= maxf(0.0, r - maxf(0.0, skin(s, c, v3(p.x, r, p.z)) - 0.6f32)) / r * 0.24f32
+            r *= 2.0
+        }
+        o[j * w + i] = (clampf(open, 0.0, 1.0) * 255.0f32).to_u8()
+    } }
+}
+
+/// The wet dark rim of the lids: a smooth cord round each opening, in the skin's vertex layout.
+@export("g_rims")
+pub fn g_rims(mut v: [f32], mut ix: [u32]) -> u32 {
+    let around = 120u64
+    let ring = 8u64
+    let n = 0u64
+    for side in 0..2u64 {
+        let m = if side == 0 { 1.0f32 } else { -1.0f32 }
+        for i in 0..around {
+            let a = i.to_f32() / around.to_f32() * TAU
+            let c = rim_at(a)
+            let t = rim_at(a + 0.03).sub(rim_at(a - 0.03)).norm()
+            let o = c.norm()
+            let b = t.cross(o)
+            let u = EYE_W * cosf(a)
+            let turn = lid_turn(u, if sinf(a) >= 0.0 { lid_top(u) + 0.001f32 } else { lid_low(u) - 0.001f32 })
+            for j in 0..ring {
+                let g = j.to_f32() / ring.to_f32() * TAU
+                let d = o.mul(cosf(g) * 0.75f32).mad(b, sinf(g))
+                let q = c.mad(d, 0.072).mul(ES)
+                let p = eye_at().mad(eye_u(), q.x).mad(eye_v(), q.y).mad(eye_f(), q.z)
+                let h = v3(0.0, 0.0, 0.0).mad(eye_u(), d.x).mad(eye_v(), d.y).mad(eye_f(), d.z).norm()
+                let k = n * VS
+                for z in 0..VS { v[k + z] = 0.0 }
+                v[k] = p.x * m
+                v[k + 1] = p.y
+                v[k + 2] = p.z
+                v[k + 3] = h.x * m
+                v[k + 4] = h.y
+                v[k + 5] = h.z
+                v[k + 12] = 1.0
+                v[k + 17] = 4.0
+                v[k + 18] = turn
+                v[k + 19] = 0.8
+                n += 1
+            }
+        }
+    }
+    let k = 0u64
+    for side in 0..2u64 { for i in 0..around { for j in 0..ring {
+        let b = side * around * ring
+        let p = (b + i * ring + j).to_u32()
+        let q = (b + i * ring + (j + 1) % ring).to_u32()
+        let r = (b + ((i + 1) % around) * ring + j).to_u32()
+        let s = (b + ((i + 1) % around) * ring + (j + 1) % ring).to_u32()
+        ix[k] = p; ix[k + 1] = q; ix[k + 2] = r; ix[k + 3] = r; ix[k + 4] = q; ix[k + 5] = s
+        k += 6
+    } } }
+    k.to_u32()
+}
+fn rim_at(a: f32) -> V3 {
+    let u = EYE_W * cosf(a)
+    let v = if sinf(a) >= 0.0 { lid_top(u) } else { lid_low(u) }
+    v3(u, v, sqrtf(maxf(0.05, 1.21f32 * 1.21f32 - u * u - v * v)))
+}

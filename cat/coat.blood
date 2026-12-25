@@ -1,0 +1,206 @@
+namespace cat
+
+// What grows where: fur length and lie, and the tabby pattern.
+@derive(Copy)
+pub struct Coat { flow: V3, len: f32, lift: f32, dens: f32, neck: f32, code: f32, dark: f32, white: f32, warm: f32, mat: f32, lid: f32 }
+
+fn noise(p: V3, seed: u32) -> f32 {
+    let x = std.f32.floor(p.x)
+    let y = std.f32.floor(p.y)
+    let z = std.f32.floor(p.z)
+    let ix = x.to_i32()
+    let iy = y.to_i32()
+    let iz = z.to_i32()
+    let fx = smooth(0.0, 1.0, p.x - x)
+    let fy = smooth(0.0, 1.0, p.y - y)
+    let fz = smooth(0.0, 1.0, p.z - z)
+    let r = 0.0f32
+    for k in 0..8u32 {
+        let i = (k & 1u32).to_i32()
+        let j = ((k >> 1u32) & 1u32).to_i32()
+        let l = (k >> 2u32).to_i32()
+        let w = (if i == 1 { fx } else { 1.0f32 - fx }) * (if j == 1 { fy } else { 1.0f32 - fy }) * (if l == 1 { fz } else { 1.0f32 - fz })
+        r += w * spot(ix + i, iy + j, iz + l, seed)
+    }
+    r * 2.0f32 - 1.0f32
+}
+@overflow(wrap)
+fn spot(x: i32, y: i32, z: i32, seed: u32) -> f32 { unit_of(hash(x.to_u32() * 73856093u32 ^ y.to_u32() * 19349663u32 ^ z.to_u32() * 83492791u32 ^ seed)) }
+
+/// A soft-edged stripe: 1 within `half` of zero, fading over `soft`.
+fn line(x: f32, half: f32, soft: f32) -> f32 { 1.0f32 - smooth(half - soft, half + soft, absf(x)) }
+/// Repeating stripes with a given share of dark.
+fn stripes(x: f32, share: f32, soft: f32) -> f32 {
+    let f = x - std.f32.floor(x)
+    line(f - 0.5f32, share * 0.5f32, soft)
+}
+
+/// How far a point near the eye turns to shut it, in eye units.
+pub fn lid_turn(u: f32, v: f32) -> f32 {
+    let top = lid_top(u)
+    let low = lid_low(u)
+    let shut = mixf(top, low, 0.72)
+    let q = sqrtf(maxf(0.1, 1.42f32 - u * u))
+    let sides = smooth(1.15, 0.80, absf(u))
+    if v > (top + low) * 0.5f32 {
+        -(std.f32.atan2(top, q) - std.f32.atan2(shut, q) + 0.05f32) * smooth(1.15, 0.0, v - top) * sides
+    } else {
+        (std.f32.atan2(shut, q) - std.f32.atan2(low, q) + 0.02f32) * smooth(0.8, 0.0, low - v) * sides
+    }
+}
+
+pub fn coat(s: [f32], n: u64, p: V3, nor: V3) -> Coat {
+    // Each solid pulls on the fur in proportion to how near it is.
+    let near = 1000.0f32
+    let d: [f32; 64] = [0.0f32; 64]
+    for i in 0..n {
+        d[i] = one(s, i, p)
+        near = minf(near, d[i])
+    }
+    let side = signf(p.x)
+    let nose = head(0.0, -0.35, 5.3)
+    let flow = v3(0.0, 0.0, 0.0)
+    let len = 0.0f32
+    let lift = 0.0f32
+    let dens = 0.0f32
+    let sum = 0.0f32
+    let parts: [f32; 6] = [0.0f32; 6]
+    let along = 0.0f32
+    for i in 0..n {
+        let o = i * PS
+        let w = std.f32.exp(-(d[i] - near) * (if s[o + 19] == 1.0 { 3.2f32 } else { 1.7f32 }))
+        if w < 0.004 { continue }
+        let f = v3(s[o + 12] * (if s[o + 1] > 0.5 { side } else { 1.0f32 }), s[o + 13], s[o + 14])
+        if s[o + 15] > 0.5 {
+            // Away from the nose, then down and back over the cheeks.
+            let r = p.sub(nose)
+            f = r.norm().add(v3(0.0, -0.55f32 * smooth(1.5, 5.0, r.len()) * smooth(1.0, -1.5, p.y - HY), 0.0)).norm()
+        }
+        flow = flow.mad(f, w)
+        len += s[o + 3] * w
+        lift += s[o + 16] * w
+        dens += s[o + 17] * w
+        parts[s[o + 19].to_u64()] += w
+        if s[o + 19] == 4.0 {
+            let a = v3(s[o + 4], s[o + 5], s[o + 6])
+            let ba = v3(s[o + 8], s[o + 9], s[o + 10]).sub(a)
+            along += w * mixf(s[o + 20], s[o + 21], clampf(p.sub(a).dot(ba) / ba.dot(ba), 0.0, 1.0))
+        }
+        sum += w
+    }
+    let k = 1.0f32 / sum
+    let r = Coat { flow: flow, len: len * k, lift: lift * k, dens: dens * k, neck: 0.0, code: 0.0, dark: 0.0, white: 0.0, warm: 0.3, mat: 0.0, lid: 0.0 }
+    let head_w = parts[1] * k
+    let ear_w = parts[2] * k
+    let tail_w = parts[4] * k
+    let leg_w = (parts[3] + parts[5]) * k
+    let trunk = parts[0] * k
+    r.neck = smooth(HY - 8.0f32, HY - 2.0f32, p.y + (p.z - 3.0f32) * 0.25f32) * (1.0f32 - tail_w)
+    let h = p.sub(head(0.0, 0.0, 0.0))
+    let ax = absf(p.x)
+    let wob = noise(p.mul(0.55), 11u32)
+    let fine = noise(p.mul(2.1), 23u32)
+
+    // Trunk: a dark line down the spine, and narrow ribs falling from it.
+    let along_back = p.y * 0.80f32 + p.z * 0.62f32 + ax * 0.10f32
+    let rib = stripes(along_back * 0.36f32 + wob * 0.42f32, 0.42f32 + 0.10f32 * fine, 0.10)
+    let back = smooth(2.5, -2.0, p.z)
+    let spine = line(p.x + wob * 0.3f32, 0.8, 0.5) * smooth(-0.35, -0.75, nor.z)
+    let belly = smooth(-0.1, 0.75, nor.z) * smooth(2.6, 0.8, ax) * smooth(1.5, 4.0, p.z)
+    let chest = stripes(p.y * 0.21f32 + 0.35f32 + wob * 0.25f32 + ax * 0.05f32, 0.30, 0.10) * smooth(1.0, 3.2, ax)
+    r.dark += trunk * maxf(maxf(rib * mixf(0.35, 1.0, back), spine), chest * 0.7f32) * (1.0f32 - 0.7f32 * belly)
+    r.white += trunk * belly * 0.55f32
+    // Legs: bars across, pale toes.
+    r.dark += leg_w * stripes(p.y * 0.42f32 + wob * 0.35f32, 0.36, 0.10) * smooth(2.4, 4.0, p.y) * 0.9f32
+    r.white += leg_w * smooth(3.4, 1.6, p.y + wob) * 0.75f32
+    // Tail: rings, and a dark tip.
+    if tail_w > 0.02 {
+        let t = along / maxf(parts[4], 0.0001)
+        r.dark += tail_w * maxf(stripes(t * 7.0f32 + wob * 0.2f32, 0.45, 0.10), smooth(0.86, 0.92, t))
+        if tail_w > 0.35 { r.code = 5.0f32 + clampf(t, 0.0, 0.999) * smooth(0.35, 0.8, tail_w) }
+        r.neck = 0.0
+    }
+    if head_w > 0.01 || ear_w > 0.01 {
+        // The M: lines rising from the brows, meeting between the ears.
+        let up = smooth(1.3, 2.3, h.y) * smooth(-3.0, 0.0, h.z)
+        let sway = wob * 0.16f32 + fine * 0.06f32
+        let m = maxf(line(ax - 0.42f32 - h.y * 0.05f32 + sway, 0.17, 0.10), line(ax - 1.25f32 - (h.y - 2.0f32) * 0.10f32 + sway, 0.21, 0.11))
+        m = maxf(m, line(ax - 2.15f32 + sway, 0.20, 0.12))
+        // The two outer lines run on over the crown.
+        let crown = smooth(0.5, -1.5, h.z) * smooth(0.0, 2.0, h.y)
+        let over = maxf(line(ax - 0.55f32 + sway, 0.24, 0.14), line(ax - 1.75f32 + sway * 2.0f32, 0.28, 0.16))
+        // Lines back from the outer corner of the eye and along the cheek.
+        let run = smooth(2.9, 3.7, ax) * smooth(4.0, 2.2, h.z)
+        let bow = (2.5f32 - h.z) * 0.13f32
+        let cheek = maxf(line(h.y - 0.65f32 + bow + sway, 0.19, 0.11), line(h.y + 1.15f32 + bow * 1.2f32 + sway, 0.22, 0.12))
+        cheek = maxf(cheek, line(h.y + 2.7f32 + bow + sway, 0.2, 0.14) * 0.7f32)
+        let dark = maxf(maxf(m * up, over * crown), cheek * run)
+        // Pale round the eyes, on the muzzle and under the chin.
+        let e = v3(ax, p.y, p.z).sub(eye_at()).mul(1.0f32 / ES)
+        let ed = e.len()
+        let gap = slit(p)
+        let ring = smooth(0.50, 0.12, gap) * smooth(2.4, 1.6, ed) * (if gap < 0.9 { 1.0f32 } else { 0.0f32 })
+        let muzzle = smooth(-0.55, -1.05, h.y + maxf(0.0, ax - 1.0f32) * 0.25f32) * smooth(1.5, 3.1, h.z)
+        let chin = smooth(-1.7, -2.5, h.y) * smooth(-1.0, 1.5, h.z)
+        r.white += head_w * maxf(maxf(ring * 0.6f32, muzzle * 0.95f32), chin * 0.95f32 * smooth(3.4, 1.7, ax))
+        r.dark += head_w * dark * (1.0f32 - ring) * (1.0f32 - muzzle)
+        // Rust on the nose bridge.
+        r.warm += head_w * smooth(1.2, 0.3, ax) * smooth(2.4, 0.4, h.y) * smooth(2.0, 3.6, h.z) * 0.6f32
+        // Fur stays off the nose leather and the very edge of the lids.
+        let nq = p.sub(head(0.0, -0.70, 5.18))
+        let tri = maxf(absf(nq.x) - (0.38f32 + nq.y * 0.55f32), maxf(nq.y - 0.30f32, -nq.y - 0.42f32))
+        let leather = smooth(0.07, -0.03, maxf(tri, -nq.z - 0.42f32))
+        if leather > 0.3 { r.mat = 1.0; r.dens = 0.0 }
+        r.len = mixf(r.len, 0.28, smooth(0.5, 0.1, maxf(tri, -nq.z - 0.5f32)) * 0.8f32)
+        if ed < 2.2 && gap < 0.5 {
+            r.len = minf(r.len, mixf(0.20, 0.62, smooth(0.05, 0.5, gap)))
+            r.lift = mixf(0.05, r.lift, smooth(0.1, 0.6, gap))
+            if gap < 0.05 { r.mat = 2.0; r.dens = 0.0 } else { r.dens *= 1.0f32 + 1.6f32 * smooth(0.45, 0.10, gap) }
+        }
+        // Lips: bare along the line, short fur beside it.
+        if h.z > 2.4 {
+            let lip = absf(h.y - lip_line(ax, h.z))
+            r.dens *= smooth(0.06, 0.15, lip)
+            r.len = minf(r.len, mixf(0.16, 0.6, smooth(0.08, 0.7, lip)))
+        }
+        // Closing the lids: how far each point turns about the slit.
+        if ed < 2.6 && e.dot(eye_f()) > 0.0 {
+            let u = e.dot(eye_u())
+            let v = e.dot(eye_v())
+            r.lid = lid_turn(u, v)
+        }
+        if ear_w > 0.25 {
+            let r2 = ear(v3(ax, p.y, p.z))
+            let hold = smooth(0.0, 0.28, r2.t)
+            r.code = (if p.x > 0.0 { 1.0f32 } else { 3.0f32 }) + hold * 0.99f32
+            // The back and the rim wear short dense fur, darker at the tip, combed up and off the edge.
+            r.dark = mixf(r.dark, 0.50f32 * smooth(0.72, 0.96, r2.t) + 0.22f32, ear_w)
+            let rim = smooth(0.10, 0.35, r2.t)
+            r.len = mixf(r.len, 0.42f32 - 0.12f32 * r2.t, rim)
+            r.lift = mixf(r.lift, 0.22, rim)
+            r.dens = mixf(r.dens, maxf(r.dens, 1.0) * 2.2f32, rim)
+            // Inside: nearly bare skin, with pale wisps that rise from the near edge and thin out towards the middle.
+            let ins = r2.inside
+            if ins > 0.0 {
+                let e = v3(ax, p.y, p.z).sub(ear_at())
+                let near = smooth(0.25, -0.75, e.dot(ear_a().cross(ear_f())) / ear_wide(r2.t) * signf(ear_a().cross(ear_f()).x))
+                let foot = smooth(0.70, 0.15, r2.t)
+                let wisp = maxf(near, foot * 0.8f32)
+                r.mat = 3.0f32 * ins
+                r.white = mixf(r.white, 0.92, smooth(0.1, 0.6, ins))
+                r.dark = mixf(r.dark, 0.0, smooth(0.1, 0.6, ins))
+                r.len = mixf(r.len, mixf(0.45, 1.45f32 - 0.95f32 * r2.t, wisp), ins)
+                r.lift = mixf(r.lift, 0.34, ins)
+                r.dens = mixf(r.dens, mixf(0.35, 1.25, wisp), ins)
+                r.flow = r.flow.norm().mix(v3((0.55f32 - 0.25f32 * near) * side, 1.0, 0.22), ins)
+            }
+        }
+    }
+    r.flow = r.flow.mad(nor, -r.flow.dot(nor)).norm()
+    r.dark = clampf(r.dark, 0.0, 1.0)
+    r.white = clampf(r.white, 0.0, 1.0)
+    r.warm = clampf(r.warm + wob * 0.12f32, 0.0, 1.0)
+    // Soles and the underside against the floor carry no fur.
+    if p.y < 0.12 { r.dens = 0.0 }
+    r
+}

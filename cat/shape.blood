@@ -1,0 +1,249 @@
+namespace cat
+
+// The cat's skin, as a blend of simple solids. Centimetres; y up, it faces +z, and its left is +x.
+// Solids marked as pairs are written for +x and mirrored.
+// Each solid, 24 floats: 0 kind (0 round cone, 1 ellipsoid, 2 ear), 1 pair, 2 blend, 3 fur length,
+// 4-6 start or centre, 7 radius, 8-10 end or radii, 11 radius, 12-14 which way the fur lies, 15 1 = away from the nose,
+// 16 how far hairs stand up, 17 density, 18 pitch, 19 part, 20-21 distance along the tail, 22 roll
+pub const PS: u64 = 24
+pub const HX: f32 = 0.0f32
+pub const HY: f32 = 25.2f32
+pub const HZ: f32 = 6.0f32
+const BODY: f32 = 0.0f32
+const HEAD: f32 = 1.0f32
+const EAR: f32 = 2.0f32
+const LEG: f32 = 3.0f32
+const TAIL: f32 = 4.0f32
+const PAW: f32 = 5.0f32
+
+pub fn head(x: f32, y: f32, z: f32) -> V3 { v3(HX + x, HY + y, HZ + z) }
+
+struct Pen { n: u64 }
+fn solid(mut p: [f32], mut c: Pen, kind: f32, pair: f32, blend: f32, a: V3, ra: f32, b: V3, rb: f32, fur: f32, lift: f32, dens: f32, flow: V3, radial: f32, part: f32) {
+    let o = c.n * PS
+    for i in 0..PS { p[o + i] = 0.0 }
+    p[o] = kind
+    p[o + 1] = pair
+    p[o + 2] = blend
+    p[o + 3] = fur
+    p[o + 4] = a.x
+    p[o + 5] = a.y
+    p[o + 6] = a.z
+    p[o + 7] = ra
+    p[o + 8] = b.x
+    p[o + 9] = b.y
+    p[o + 10] = b.z
+    p[o + 11] = rb
+    let f = flow.norm()
+    p[o + 12] = f.x
+    p[o + 13] = f.y
+    p[o + 14] = f.z
+    p[o + 15] = radial
+    p[o + 16] = lift
+    p[o + 17] = dens
+    p[o + 19] = part
+    c.n += 1
+}
+fn turn(mut p: [f32], c: Pen, pitch: f32, roll: f32) {
+    p[(c.n - 1) * PS + 18] = pitch
+    p[(c.n - 1) * PS + 22] = roll
+}
+
+@export("g_cat_size")
+pub fn g_cat_size() -> u32 { 2048u32 }
+/// Fills the list of solids and returns how many there are.
+@export("g_cat_shape")
+pub fn g_cat_shape(mut p: [f32]) -> u32 {
+    let c = Pen { n: 0 }
+    let o = v3(0.0, 0.0, 0.0)
+    let down = v3(0.0, -1.0, 0.1)
+    // Trunk
+    solid(mut p, mut c, 1.0, 0.0, 2.0, v3(0.0, 15.2, 1.4), 0.0, v3(5.1, 6.6, 5.2), 0.0, 2.5, 0.26, 0.95, v3(0.0, -1.0, 0.12), 0.0, BODY)
+    solid(mut p, mut c, 0.0, 0.0, 2.6, v3(0.0, 16.0, -0.8), 4.8, v3(0.0, 8.8, -6.6), 6.6, 1.9, 0.22, 0.8, v3(0.0, -0.72, -0.7), 0.0, BODY)
+    solid(mut p, mut c, 1.0, 0.0, 2.4, v3(0.0, 7.2, -8.2), 0.0, v3(6.9, 6.9, 6.6), 0.0, 2.0, 0.24, 0.75, v3(0.0, -0.9, -0.5), 0.0, BODY)
+    solid(mut p, mut c, 0.0, 0.0, 2.6, v3(0.0, 17.6, 1.2), 4.5, v3(0.0, 22.2, 3.5), 4.0, 2.0, 0.24, 1.3, v3(0.0, -1.0, -0.25), 0.0, BODY)
+    // Shoulders and front legs
+    solid(mut p, mut c, 1.0, 1.0, 1.8, v3(3.2, 14.4, 1.8), 0.0, v3(2.4, 4.8, 3.3), 0.0, 1.8, 0.2, 0.85, v3(0.15, -1.0, -0.1), 0.0, BODY)
+    solid(mut p, mut c, 0.0, 1.0, 1.3, v3(2.9, 12.5, 3.3), 2.1, v3(2.3, 6.4, 4.7), 1.45, 1.5, 0.16, 1.2, down, 0.0, LEG)
+    solid(mut p, mut c, 0.0, 1.0, 0.7, v3(2.3, 6.4, 4.7), 1.4, v3(2.2, 1.8, 5.0), 1.25, 1.0, 0.16, 1.4, down, 0.0, LEG)
+    solid(mut p, mut c, 1.0, 1.0, 0.7, v3(2.25, 1.25, 6.0), 0.0, v3(1.6, 1.2, 2.0), 0.0, 0.6, 0.14, 1.9, v3(0.0, -0.25, 1.0), 0.0, PAW)
+    for i in 0..4u64 {
+        let k = i.to_f32() - 1.5f32
+        solid(mut p, mut c, 1.0, 1.0, 0.16, v3(2.25 + k * 0.74, 0.86, 7.55 - k * k * 0.16), 0.0, v3(0.46, 0.80, 0.86), 0.0, 0.5, 0.14, 2.0, v3(0.0, -0.45, 1.0), 0.0, PAW)
+    }
+    // Haunches and hind feet
+    solid(mut p, mut c, 1.0, 1.0, 1.7, v3(5.0, 6.6, -5.2), 0.0, v3(3.2, 5.6, 5.7), 0.0, 1.8, 0.2, 0.8, v3(0.1, -0.75, -0.5), 0.0, BODY)
+    turn(mut p, c, 0.35, 0.0)
+    solid(mut p, mut c, 0.0, 1.0, 1.6, v3(5.9, 6.3, -2.0), 2.7, v3(5.7, 3.0, 0.2), 1.8, 1.8, 0.18, 1.0, v3(0.05, -1.0, -0.2), 0.0, LEG)
+    solid(mut p, mut c, 0.0, 1.0, 0.8, v3(5.6, 1.35, -5.0), 1.2, v3(5.75, 1.2, 2.2), 1.3, 0.8, 0.14, 1.5, v3(0.0, -0.3, 1.0), 0.0, PAW)
+    for i in 0..4u64 {
+        let k = i.to_f32() - 1.5f32
+        solid(mut p, mut c, 1.0, 1.0, 0.16, v3(5.8 + k * 0.68, 0.82, 3.3 - k * k * 0.14), 0.0, v3(0.44, 0.76, 0.9), 0.0, 0.5, 0.14, 1.9, v3(0.0, -0.45, 1.0), 0.0, PAW)
+    }
+    // Tail, wrapped round the cat's left side to its feet
+    let tail: [f32; 27] = [0.0f32, 4.0f32, -13.4f32, 4.6f32, 2.4f32, -14.6f32, 8.6f32, 1.6f32, -12.2f32, 10.9f32, 1.5f32, -7.6f32, 11.3f32, 1.5f32, -2.4f32, 10.6f32, 1.45f32, 2.6f32, 8.6f32, 1.4f32, 6.9f32, 5.6f32, 1.35f32, 9.7f32, 2.2f32, 1.3f32, 10.9f32]
+    for i in 0..8u64 {
+        let a = v3(tail[i * 3], tail[i * 3 + 1], tail[i * 3 + 2])
+        let b = v3(tail[i * 3 + 3], tail[i * 3 + 4], tail[i * 3 + 5])
+        let t = i.to_f32() / 8.0f32
+        solid(mut p, mut c, 0.0, 0.0, if i == 0 { 1.8f32 } else { 0.5f32 }, a, 1.15f32 - 0.35f32 * t, b, 1.10f32 - 0.35f32 * t, 1.6, 0.26, 1.2, b.sub(a), 0.0, TAIL)
+        p[(c.n - 1) * PS + 20] = t
+        p[(c.n - 1) * PS + 21] = t + 0.125f32
+    }
+    // Skull
+    solid(mut p, mut c, 1.0, 0.0, 1.0, head(0.0, 0.7, -0.9), 0.0, v3(3.9, 3.4, 4.1), 0.0, 1.05, 0.18, 2.4, o, 1.0, HEAD)
+    solid(mut p, mut c, 1.0, 0.0, 1.1, head(0.0, 1.35, 1.4), 0.0, v3(2.8, 2.15, 2.2), 0.0, 0.62, 0.16, 3.6, o, 1.0, HEAD)
+    solid(mut p, mut c, 1.0, 1.0, 1.3, head(2.25, -0.75, 0.3), 0.0, v3(2.25, 2.1, 2.6), 0.0, 1.25, 0.2, 2.6, o, 1.0, HEAD)
+    solid(mut p, mut c, 1.0, 1.0, 1.2, head(1.95, 0.25, 1.15), 0.0, v3(2.0, 1.9, 2.35), 0.0, 0.62, 0.16, 3.4, o, 1.0, HEAD)
+    solid(mut p, mut c, 1.0, 0.0, 1.0, head(0.0, -2.1, 1.7), 0.0, v3(1.9, 1.15, 2.4), 0.0, 1.0, 0.2, 2.8, o, 1.0, HEAD)
+    // Muzzle
+    solid(mut p, mut c, 0.0, 0.0, 1.7, head(0.0, 0.75, 2.5), 1.15, head(0.0, -0.45, 4.55), 0.66, 0.30, 0.12, 6.0, o, 1.0, HEAD)
+    solid(mut p, mut c, 1.0, 1.0, 0.45, head(0.72, -1.48, 4.1), 0.0, v3(1.10, 0.86, 1.16), 0.0, 0.40, 0.18, 5.6, o, 1.0, HEAD)
+    solid(mut p, mut c, 1.0, 0.0, 0.35, head(0.0, -2.42, 3.75), 0.0, v3(0.92, 0.60, 0.95), 0.0, 0.32, 0.14, 5.6, v3(0.0, -1.0, -0.3), 0.0, HEAD)
+    solid(mut p, mut c, 1.0, 0.0, 0.22, head(0.0, -0.72, 5.08), 0.0, v3(0.45, 0.33, 0.34), 0.0, 0.2, 0.1, 0.0, o, 1.0, HEAD)
+    // Lids: a shell just outside the cornea
+    let e = eye_at()
+    solid(mut p, mut c, 1.0, 1.0, 0.8, e, 0.0, v3(1.22f32 * ES, 1.22f32 * ES, 1.22f32 * ES), 0.0, 0.32, 0.12, 5.5, o, 1.0, HEAD)
+    solid(mut p, mut c, 2.0, 1.0, 1.0, ear_at(), 0.0, o, 0.0, 0.75, 0.16, 3.2, v3(0.42, 1.0, -0.1), 0.0, EAR)
+    c.n.to_u32()
+}
+
+pub fn eye_at() -> V3 { head(1.98, 0.42, 2.12) }
+/// How large the eye is against the measurements below, which are for a globe 2 cm across.
+pub const ES: f32 = 1.27f32
+/// The eye's own axes: outward along the slit between the lids, up, and forward.
+pub fn eye_f() -> V3 { v3(0.34, 0.05, 1.0).norm() }
+pub fn eye_u() -> V3 {
+    let f = eye_f()
+    let r = v3(0.0, 1.0, 0.0).cross(f).norm()
+    let u = f.cross(r)
+    r.mul(cosf(0.2)).mad(u, sinf(0.2))
+}
+pub fn eye_v() -> V3 { eye_f().cross(eye_u()) }
+pub const EYE_W: f32 = 0.82f32
+pub fn lid_top(u: f32) -> f32 {
+    let c = u / EYE_W
+    let b = maxf(0.0, 1.0f32 - c * c)
+    0.74f32 * std.f32.pow(b + 0.000001, 0.58)
+}
+pub fn lid_low(u: f32) -> f32 {
+    let c = u / EYE_W
+    let b = maxf(0.0, 1.0f32 - c * c)
+    -0.62f32 * std.f32.pow(b + 0.000001, 0.68) - 0.10f32 * maxf(0.0, -c)
+}
+
+pub fn ear_at() -> V3 { head(2.35, 2.45, -0.8) }
+pub fn ear_a() -> V3 { v3(0.50, 1.0, 0.04).norm() }
+pub fn ear_f() -> V3 {
+    let a = ear_a()
+    let f = v3(0.42, 0.0, 1.0)
+    f.mad(a, -f.dot(a)).norm()
+}
+const EAR_H: f32 = 4.7f32
+pub fn ear_wide(t: f32) -> f32 { maxf(0.10, 2.15f32 * std.f32.pow(maxf(0.0, 1.0f32 - t), 0.86) * (1.0f32 + 0.52f32 * t)) }
+@derive(Copy)
+pub struct Ear { d: f32, t: f32, inside: f32 }
+fn ear(p: V3) -> Ear {
+    let q = p.sub(ear_at())
+    let a = ear_a()
+    let f = ear_f()
+    let w = a.cross(f)
+    let raw = q.dot(a) / EAR_H
+    let t = clampf(raw, -0.2, 1.0)
+    let rw = ear_wide(t)
+    let rd = rw * 0.66f32
+    // The outer edge folds back a little, so the opening faces forward and out.
+    let x = q.dot(w)
+    let z = q.dot(f) + 0.10f32 * x * x / rw
+    let over = maxf(0.0, raw - t) * EAR_H
+    let k = sqrtf(x * x / (rw * rw) + z * z / (rd * rd))
+    let out = (k - 1.0f32) * rd + over
+    let iw = rw * 0.86f32
+    let id = rd * 0.98f32
+    let zi = z - rw * 0.20f32 - 0.13f32
+    let ki = sqrtf(x * x / (iw * iw) + zi * zi / (id * id))
+    let hole = -smin(-(ki - 1.0f32) * id, (t - 0.03f32) * 2.4f32, 0.5)
+    Ear { d: maxf(out, -hole), t: t, inside: smooth(0.16, 0.05, absf(hole)) * smooth(-0.05, -0.30, out) * smooth(0.03, 0.16, raw) }
+}
+
+fn smin(a: f32, b: f32, k: f32) -> f32 {
+    let h = maxf(k - absf(a - b), 0.0) / k
+    minf(a, b) - h * h * h * k * (1.0f32 / 6.0f32)
+}
+
+/// Distance to one solid.
+fn one(s: [f32], i: u64, p0: V3) -> f32 {
+    let o = i * PS
+    let p = if s[o + 1] > 0.5 { v3(absf(p0.x), p0.y, p0.z) } else { p0 }
+    let a = v3(s[o + 4], s[o + 5], s[o + 6])
+    if s[o] == 0.0 {
+        // Round cone
+        let b = v3(s[o + 8], s[o + 9], s[o + 10])
+        let ba = b.sub(a)
+        let r1 = s[o + 7]
+        let rr = r1 - s[o + 11]
+        let l2 = ba.dot(ba)
+        let a2 = l2 - rr * rr
+        let il = 1.0f32 / l2
+        let pa = p.sub(a)
+        let y = pa.dot(ba)
+        let z = y - l2
+        let xv = pa.mul(l2).sub(ba.mul(y))
+        let x2 = xv.dot(xv)
+        let y2 = y * y * l2
+        let z2 = z * z * l2
+        let k = signf(rr) * rr * rr * x2
+        if signf(z) * a2 * z2 > k { return sqrtf(x2 + z2) * il - s[o + 11] }
+        if signf(y) * a2 * y2 < k { return sqrtf(x2 + y2) * il - r1 }
+        return (sqrtf(x2 * a2 * il) + y * rr) * il - r1
+    }
+    if s[o] == 2.0 { return ear(p).d }
+    let q = p.sub(a)
+    let pc = s[o + 18]
+    if pc != 0.0 {
+        let c = cosf(pc)
+        let n = sinf(pc)
+        q = v3(q.x, q.y * c + q.z * n, q.z * c - q.y * n)
+    }
+    let rx = s[o + 8]
+    let ry = s[o + 9]
+    let rz = s[o + 10]
+    let u = v3(q.x / rx, q.y / ry, q.z / rz)
+    let g = v3(u.x / rx, u.y / ry, u.z / rz)
+    let k0 = u.len()
+    let k1 = g.len()
+    if k1 < 0.00001 { return -minf(rx, minf(ry, rz)) }
+    k0 * (k0 - 1.0f32) / k1
+}
+
+/// How far a point is outside the opening between the lids. Negative inside it.
+pub fn slit(p: V3) -> f32 {
+    let q = v3(absf(p.x), p.y, p.z).sub(eye_at()).mul(1.0f32 / ES)
+    let w = q.dot(eye_f())
+    if w < 0.25 { return 1.0 }
+    let u = q.dot(eye_u())
+    let v = q.dot(eye_v())
+    maxf(maxf(v - lid_top(u), lid_low(u) - v) * 0.8f32, absf(u) - EYE_W) * ES
+}
+
+/// Signed distance to the skin.
+pub fn skin(s: [f32], n: u64, p: V3) -> f32 {
+    let d = 1000.0f32
+    for i in 0..n { d = smin(d, one(s, i, p), s[i * PS + 2]) }
+    if p.y > HY - 2.0f32 && p.z > HZ + 1.5f32 {
+        d = -smin(-d, slit(p), 0.10)
+        // Nostrils, and the groove from the nose to the mouth
+        let q = p.sub(head(0.0, -0.76, 5.30))
+        let x = absf(q.x)
+        let a = sqrtf((x - 0.22f32) * (x - 0.22f32) * 1.3f32 + (q.y - 0.02f32) * (q.y - 0.02f32) * 3.5f32 + q.z * q.z * 0.5f32) - 0.13f32
+        d = -smin(-d, a, 0.10)
+        let g = sqrtf(x * x + (q.z + 0.12f32) * (q.z + 0.12f32) * 0.35f32) - 0.05f32 + maxf(0.0, absf(q.y + 0.62f32) - 0.40f32)
+        d = -smin(-d, g, 0.14)
+    }
+    d
+}
+pub fn slope(s: [f32], n: u64, p: V3, h: f32) -> V3 {
+    v3(skin(s, n, v3(p.x + h, p.y, p.z)) - skin(s, n, v3(p.x - h, p.y, p.z)),
+       skin(s, n, v3(p.x, p.y + h, p.z)) - skin(s, n, v3(p.x, p.y - h, p.z)),
+       skin(s, n, v3(p.x, p.y, p.z + h)) - skin(s, n, v3(p.x, p.y, p.z - h))).norm()
+}

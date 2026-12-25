@@ -1,0 +1,396 @@
+namespace cat
+
+// F: 0-3 camera, 4-7 light camera, 8 eye + time, 9 window direction + strength, 10 size, pixel size at 1 cm, exposure,
+// 11 head turn (axis times angle) + breath, 12 neck joint + tail swing, 13 ear turn and tilt left, right,
+// 14 lids left, right, pupil, eyeshine, 15 gaze, keenness, purr, 16 stripe, 17 ground, 18 warm, 19 white, 20 iris in, 21 iris out,
+// 22 nose, 23 right, 24 up, 25 forward + near, 26 window colour, 27 sky colour, 28 back light, 29 hand + strength, 30 its movement, 31 wind + strength, 32 jaw angle, lips drawn back, tongue curled
+const TOP: str = r#"#version 300 es
+precision highp float;precision highp int;precision highp sampler2D;precision highp sampler2DShadow;
+layout(std140) uniform Frame{vec4 F[48];};
+#define VP mat4(F[0],F[1],F[2],F[3])
+#define SVP mat4(F[4],F[5],F[6],F[7])
+#define EYE F[8].xyz
+#define TIME F[8].w
+#define SUN F[9].xyz
+float h21(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
+vec3 h33(vec3 p){p=fract(p*vec3(.1031,.1030,.0973));p+=dot(p,p.yxz+33.33);return fract((p.xxy+p.yxx)*p.zyx);}
+float lum(vec3 c){return dot(c,vec3(.2126,.7152,.0722));}
+// Colours are squeezed below 1 before the samples of a pixel are averaged, or one bright whisker sample would swamp the rest.
+vec3 squeeze(vec3 c){return c/(1.+lum(c));}
+vec3 loosen(vec3 c){return c/max(.004,1.-lum(c));}
+float n2(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h21(i),h21(i+vec2(1,0)),f.x),mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x),f.y);}
+vec3 sky(vec3 d){return mix(.16,1.,F[9].w)*mix(vec3(.30,.25,.21)*.62,F[27].rgb*1.05,smoothstep(-.9,.9,d.y))+vec3(.42,.36,.28)*pow(max(0.,dot(d,SUN)*.5+.5),3.)*F[9].w;}
+"#
+// The same pose for skin, hairs, whiskers and eyes.
+const POSE: str = r#"
+vec3 spin(vec3 p,vec3 a,float t){float c=cos(t),s=sin(t);return p*c+cross(a,p)*s+a*dot(a,p)*(1.-c);}
+const vec3 EYE0=vec3(1.98,25.62,8.12),EAR0=vec3(2.35,27.65,5.2);
+const vec3 EF=normalize(vec3(.34,.05,1.)),ER=normalize(cross(vec3(0,1,0),EF)),EU=ER*cos(.2)+cross(EF,ER)*sin(.2),EV=cross(EF,EU),EA=normalize(vec3(.50,1.,.04));
+void nod(float w,inout vec3 p,inout vec3 n){float a=length(F[11].xyz);if(a*w<1e-5)return;vec3 x=F[11].xyz/a;p=F[12].xyz+spin(p-F[12].xyz,x,a*w);n=spin(n,x,a*w);}
+float JAW=-1.,SIDE=0.; // set to move a point with the jaw by hand; otherwise the lips decide
+const vec3 HEAD0=vec3(0,25.2,6);
+float lipLine(vec3 h){return h.y+2.03+.22*smoothstep(0.,.65,abs(h.x))-.42*smoothstep(4.3,2.6,h.z);}
+// Where the open jaw carries a point. The lips part only in front of their corners; behind, the cheek stretches between the jaws.
+vec3 jawed(vec3 root,float side){
+  vec3 h=root-HEAD0;float d=max(0.,lipLine(h)*side),q=sqrt(clamp((h.z-3.)/1.25,0.,1.)),w=JAW;vec3 p=root;
+  if(w<0.){w=(.5-.5*side*max(q,smoothstep(0.,1.5,d)))*smoothstep(-1.2,1.6,h.z)*smoothstep(-5.6,-3.2,h.y);
+    float k=exp(-d*d*1.5)*smoothstep(3.,3.8,h.z)*F[32].y;p+=side>0.?vec3(sign(h.x)*.05,.36,-.10)*k:vec3(0,-.16,-.05)*k;}
+  vec3 j=HEAD0+vec3(0,-1.1,-.3);return j+spin(p-j,vec3(1,0,0),F[32].x*w);}
+// Moves p and the direction n, both belonging to the skin at root, keeping their place on the stretched surface.
+void chew(vec3 root,vec3 rn,inout vec3 p,inout vec3 n){
+  if(F[32].x+F[32].y<.002)return;float side=SIDE!=0.?SIDE:lipLine(root-HEAD0)<0.?-1.:1.;
+  vec3 t=normalize(cross(rn,abs(rn.y)<.9?vec3(0,1,0):vec3(1,0,0))),b=cross(rn,t),z=jawed(root,side);
+  vec3 T=normalize(jawed(root+t*.03,side)-jawed(root-t*.03,side)),B=jawed(root+b*.03,side)-jawed(root-b*.03,side),N=normalize(cross(T,B));B=cross(N,T);
+  vec3 o=p-root;if(dot(N,rn)<-.2)N=-N;p=z+T*dot(o,t)+B*dot(o,b)+N*dot(o,rn);n=T*dot(n,t)+B*dot(n,b)+N*dot(n,rn);}
+void pose(vec3 root,vec3 rn,float neck,float code,float lid,inout vec3 p,inout vec3 n){
+  float s=root.x<0.?-1.:1.;vec3 m=vec3(s,1,1);
+  if(lid!=0.){float b=s>0.?F[14].x:F[14].y;vec3 e=EYE0*m,u=EU*m;float a=-lid*b*s;p=e+spin(p-e,u,a);n=spin(n,u,a);}
+  if(code>=5.){float a=F[12].w*smoothstep(.45,1.,code-5.);vec3 q=vec3(10.9,1.45,1.);p=q+spin(p-q,vec3(0,1,0),a);n=spin(n,vec3(0,1,0),a);}
+  else if(code>=1.){vec2 a=(s>0.?F[13].xy:F[13].zw)*fract(code)*s;vec3 e=EAR0*m,x=EA*m;p=e+spin(p-e,x,-a.x);n=spin(n,x,-a.x);p=e+spin(p-e,vec3(0,0,1),-a.y);}
+  if(root.z>4.5&&root.y>19.5)chew(root,rn,p,n);
+  vec3 d=root-vec3(0,14.5,1.);p+=rn*F[11].w*.28*exp(-dot(d,d)*.012);
+  nod(neck,p,n);
+}
+"#
+const SHADE: str = r#"
+uniform sampler2D uShadow;
+// How much fur the light crosses to reach a point, in centimetres.
+float depthN(vec3 p,float bias,float wide,int n){
+  vec4 s=SVP*vec4(p,1);vec3 q=s.xyz*.5+.5;if(q.x<0.||q.y<0.||q.x>1.||q.y>1.)return 0.;
+  float t=0.,a=h21(gl_FragCoord.xy)*6.283,w=wide/48.;
+  for(int i=0;i<n;i++){float r=sqrt((float(i)+.5)/float(n)),b=a+float(i)*2.39996;float z=textureLod(uShadow,q.xy+vec2(cos(b),sin(b))*r*w,0.).r;if(z<.9999)t+=max(0.,(q.z-z)*80.-bias);}
+  return t/float(n);}
+float depthIn(vec3 p,float bias,float wide){return depthN(p,bias,wide,6);}
+vec3 coatOf(float dark,float white,float warm,float t,float r){
+  vec3 g=mix(F[17].rgb,F[18].rgb,clamp(warm*F[18].w,0.,1.));
+  // Agouti: grey root, pale band, dark tip.
+  float band=smoothstep(.12,.45,t)*(1.-smoothstep(.74,.95,t+(r-.5)*.24));
+  vec3 a=mix(mix(g*.42,F[16].rgb*1.6,smoothstep(.6,.9,t)),g*1.28,band);
+  g=mix(g,a,F[17].w);
+  vec3 c=mix(g,F[16].rgb*mix(1.7,1.,smoothstep(0.,.4,t)),smoothstep(.10,.55,dark+(r-.5)*.30)*F[16].w);
+  return mix(c,F[19].rgb,clamp(white*F[19].w,0.,1.)*smoothstep(.15,.7,white+(r-.5)*.3));}
+"#
+const VS_FULL: str = r#"
+out vec2 vU;void main(){vU=vec2(gl_VertexID==1?2.:0.,gl_VertexID==2?2.:0.);gl_Position=vec4(vU*2.-1.,0,1);}
+"#
+const VS_SKIN: str = r#"
+layout(location=0) in vec3 aP;layout(location=1) in vec3 aN;layout(location=2) in vec4 aA;layout(location=3) in vec4 aB;layout(location=4) in vec4 aC;
+uniform float uLight;out vec3 vP,vN,vR;out vec4 vA,vC;
+// A yawning cat pushes its tongue forward over the lower teeth, spoons it, and rolls the tip up and back.
+void curl(inout vec3 p,inout vec3 n){
+  float k=F[32].z;if(k<.002)return;vec3 h=p-HEAD0;float u=clamp((h.z-1.37)/2.76,0.,1.),L=2.76*(1.+.62*k),s=u/16.,a=0.,x=h.x;vec2 c=vec2(1.37,-2.25);
+  for(int i=0;i<16;i++){float v=(float(i)+.5)*s;a=k*(.22*smoothstep(.05,.35,v)+2.15*pow(smoothstep(.52,1.02,v),1.1));c+=vec2(cos(a),sin(a))*L*s;}
+  float cup=k*.42*x*x*smoothstep(.15,.6,u),w=(h.y+2.25)*(1.-.45*k*smoothstep(.4,.9,u))+cup;p=HEAD0+vec3(x*(1.+k*(.08+.55*smoothstep(.55,.97,u))),c.y+cos(a)*w,c.x-sin(a)*w);
+  n=normalize(vec3(n.x-.84*k*x*smoothstep(.15,.6,u)*sign(n.y),n.y*cos(a)+n.z*sin(a),n.z*cos(a)-n.y*sin(a)));}
+void main(){vec3 p=aP,n=aN;if(aC.y>6.5&&aC.y<7.5)curl(p,n);if(aC.y>4.5){JAW=aB.y;if(JAW<0.)SIDE=JAW<-1.5?-1.:1.;}else if(aC.y>3.9&&aB.y!=0.)SIDE=sign(aB.y);pose(aP,aN,aA.w,aB.x,aC.z,p,n);
+#ifdef LIGHT
+  p-=n*.06;gl_Position=SVP*vec4(p,1);
+#else
+  gl_Position=VP*vec4(p,1);
+#endif
+  vP=p;vN=n;vR=aP;vA=aB;vC=aC;}
+"#
+const FS_DEPTH: str = r#"
+void main(){}
+"#
+const FS_SKIN: str = r#"
+in vec3 vP,vN,vR;in vec4 vA,vC;layout(location=0) out vec4 o;
+void main(){
+  vec3 n=normalize(vN),v=normalize(EYE-vP);float mat=vC.y,ao=vC.w;
+  if(mat>4.5){ // inside the mouth: enamel, gum, tongue, lining
+    float deep=mix(.10,1.,smoothstep(.0,.95,vA.z)),tip=vC.x,gl=.5;vec3 c;if(dot(n,v)<0.)n=-n;
+    if(mat<5.5){c=mix(vec3(.62,.50,.33),vec3(.86,.82,.72),smoothstep(.02,.45,tip));gl=.9;deep=max(deep,.5);}
+    else if(mat<6.5){c=mix(vec3(.50,.17,.16),vec3(.60,.27,.25),tip);c*=.9+.2*n2(vR.xz*7.);}
+    else if(mat<7.5){vec2 q=vR.xz*11.;float e=n2(q)*.6+n2(q*2.3)*.4;c=vec3(.56,.21,.21)*(.72+.45*e);n=normalize(n+vec3(e-.5,0,n2(q+9.)-.5)*.5);gl=.35;}
+    else {c=vec3(.40,.115,.11)*(.8+.25*smoothstep(-.4,.4,sin(vR.z*17.))*smoothstep(-2.1,-1.6,vR.y-25.2));gl=.25;}
+    float nl=max(0.,dot(n,SUN))*.75+.25,back=max(0.,dot(n,v));vec3 key=F[26].rgb*F[9].w,h=normalize(v+SUN),r=reflect(-v,n);
+    vec3 l=c*(key*nl*.34+sky(n)*1.0+back*.12)*deep*.3183*1.9;float f=.035+.965*pow(1.-back,5.);
+    l+=gl*deep*(key*pow(max(0.,dot(n,h)),70.)*.55+sky(r)*f*.9);o=vec4(squeeze(l),1);return;}
+  if(mat<3.6&&F[32].x+F[32].y>.004&&vR.z>9.0&&abs(lipLine(vR-HEAD0))<mix(.04,.17,smoothstep(9.,9.5,vR.z)))discard; // the lips part here, and their dark edges cover the cut
+  if(!gl_FrontFacing&&vR.z>7.5&&F[32].x+F[32].y>.004&&abs(lipLine(vR-HEAD0))<1.2){o=vec4(squeeze(vec3(.30,.09,.085)*(sky(n)*.3+.05*F[9].w)),1);return;} // the wet side of the lips
+  float sh=exp(-1.9*depthIn(vP+n*.05,.12,.25)),nl=max(0.,dot(n,SUN));
+  vec3 c=coatOf(vA.y,vA.z,vA.w,.25,.5)*.75;float gloss=0.;
+  // Nose and lids are drawn from their outlines, so their edges stay clean between vertices.
+  vec3 k=vec3(abs(vR.x),vR.yz),nq=k-vec3(0,24.5,11.18);float nose=1.-smoothstep(-.02,.05,max(nq.x-(.38+nq.y*.55),max(max(nq.y-.41,-nq.y-.42),-nq.z-.42)));
+  vec3 eq=(k-EYE0)/1.27;float eu=dot(eq,EU),ek=max(0.,1.-eu*eu/.6724),ev=dot(eq,EV),gap=max(max(ev-.74*pow(ek+1e-6,.58),-.62*pow(ek+1e-6,.68)-.1*max(0.,-eu/.82)-ev)*.8,abs(eu)-.82);
+  if(mat<3.6&&dot(eq,EF)>.2&&length(eq)<1.9&&length(eq)>1.03&&gap<.035)discard; // the opening, cut exactly; the rim covers the edge
+  float rim=(dot(eq,EF)>.2&&length(eq)<1.9)?1.-smoothstep(.07,.15,gap):0.;rim=max(rim,step(3.9,mat));
+  // The bare inside of the ear, from the same outline as shape.blood.
+  float ear=0.;{vec3 e=k-EAR0,g=normalize(vec3(.42,0,1)-EA*dot(vec3(.42,0,1),EA));float raw=dot(e,EA)/4.7,u=clamp(raw,-.2,1.),rw=max(.10,2.15*pow(max(0.,1.-u),.86)*(1.+.52*u)),rd=rw*.66,x=dot(e,cross(EA,g)),z=dot(e,g)+.10*x*x/rw,out_=(sqrt(x*x/(rw*rw)+z*z/(rd*rd))-1.)*rd+max(0.,raw-u)*4.7;
+    float zi=z-rw*.20-.13,hole=(sqrt(x*x/(rw*rw*.7396)+zi*zi/(rd*rd*.9604))-1.)*rd*.98;if(raw>-.1)ear=smoothstep(-.03,-.26,out_)*smoothstep(.45,.20,abs(hole))*smoothstep(.02,.24,raw);}
+  if(nose>0.){ // pebbled, damp leather
+    vec3 q=vR*17.;vec2 g=vec2(1e9);for(int i=0;i<27;i++){vec3 k=vec3(i%3,(i/3)%3,i/9)-1.;vec3 r=floor(q)+k;float d=length(r+h33(r)-q);if(d<g.x)g=vec2(d,g.x);else g.y=min(g.y,d);}
+    float e=smoothstep(.02,.30,g.y-g.x);n=normalize(n+(h33(floor(q*3.))-.5)*.06+vec3(dFdx(e),dFdy(e),0.)*-.10);
+    c=mix(c,F[22].rgb*(.50+.22*e)*mix(.5,1.,smoothstep(.0,.35,ao)),nose);gloss=.30*nose;}
+  if(rim>0.){c=mix(c,vec3(.012,.008,.007),rim);gloss=max(gloss,.30*step(3.9,mat));}
+  if(ear>0.)c=mix(c,vec3(.50,.23,.17)*mix(.22,1.,smoothstep(.0,.5,lum(F[19].rgb))),ear*.85);
+  vec3 key=F[26].rgb*F[9].w,l=c*(key*nl*sh+sky(n)*ao*1.25)*.3183*1.6;
+  // Light glowing through thin skin.
+  l+=ear*mix(.25,1.,smoothstep(.0,.5,lum(F[19].rgb)))*vec3(.55,.10,.045)*(max(0.,dot(-n,SUN))*key*.30+max(0.,dot(-n,F[28].xyz))*F[27].rgb*2.4)*.6;
+  vec3 h=normalize(v+SUN),r=reflect(-v,n);float f=.03+.97*pow(1.-max(0.,dot(n,v)),5.);
+  l+=gloss*(key*sh*nl*pow(max(0.,dot(n,h)),90.)*2.2+sky(r)*f*1.5*ao+pow(max(0.,dot(n,h)),14.)*key*.05);
+  o=vec4(squeeze(l),1);}
+"#
+// Hairs: 64 to an instance, read from a texture. Four texels each, as listed in mesh.blood.
+const VS_HAIR: str = r#"
+// Gusts: soft patches of stronger air that travel with the wind, with finer flutter inside them.
+float gust(vec3 p){vec2 d=F[31].xz/max(F[31].w,1e-3);float a=dot(p.xz,d),b=dot(p.xz,vec2(-d.y,d.x))+p.y*.8,s=F[31].w;
+  return .35+.95*n2(vec2(a*.13-TIME*(1.1+s*1.8),b*.17))+.35*n2(vec2(a*.6-TIME*(4.+s*5.),b*.55+7.));}
+uniform sampler2D uHair;uniform float uWide,uFirst;uniform int uSeg;
+out vec3 vP,vT,vN;out vec4 vA;out vec4 vB;out vec3 vC;
+#if !defined(LIGHT) && !defined(WHISKER)
+layout(location=7) in vec4 aI; // patch, which hair of each root, how many are wanted, how much wider
+#endif
+void main(){
+  int per=2*(uSeg+1),nth=gl_VertexID/per,id=int(uFirst)+gl_InstanceID*64+nth;float kid=0.,grown=1.,more=1.;
+#if !defined(LIGHT) && !defined(WHISKER)
+  id=int(uFirst)+int(aI.x)*64+nth;kid=aI.y;more=aI.w;grown=clamp((aI.z-kid)*1.15-float(nth)/64.,0.,.14)/.14;
+  if(grown<=0.){gl_Position=vec4(2,2,2,1);return;}
+#endif
+  int k=gl_VertexID%per;float t=float(k/2)/float(uSeg),side=float(k&1)*2.-1.;
+  ivec2 q=ivec2((id%512)*4,id/512);vec4 a=texelFetch(uHair,q,0),b=texelFetch(uHair,q+ivec2(1,0),0),c=texelFetch(uHair,q+ivec2(2,0),0),d=texelFetch(uHair,q+ivec2(3,0),0);
+  vec3 r=h33(vec3(float(id%1021),float(id/1021),7.+kid*3.7)),r2=h33(r*91.7+3.1);
+  float gap=floor(d.x)*.001;d.x=fract(d.x);if(d.x>.99)d.x=1.;
+  vec3 n=c.xyz,f=b.xyz;float sky=floor(b.w)/63.,lift=fract(b.w)+.75*max(0.,.8-sky);
+#ifdef WHISKER
+  float L=a.w,guard=0.;
+  vec3 base=a.xyz,bend=(n*.6-vec3(0,1.1,.25))*L*.17*t*t,p=base+f*L*t+bend,tan=normalize(f*L+(n*.6-vec3(0,1.1,.25))*L*.34*t);
+  p+=vec3(0,sin(TIME*1.7+r.x*6.)*.05,0)*t*t*L*.2;
+#else
+  // Three kinds, as in a real coat: a few long guard hairs, thinner awn hairs under them, and mostly fine crimped down.
+  float guard=step(r.z,.07),down=step(.42,r.z);if(kid<.5)down*=step(.80,r.z);
+  float L=a.w*mix(mix(.80+.28*r.x,1.06+.20*r.x,guard),.42+.26*r.x,down);
+  if(kid>.5){vec3 s1=cross(n,f);float an=r2.y*6.2832,ra=sqrt(r2.z)*gap*1.05;a.xyz+=(f*cos(an)+s1*sin(an))*ra;}
+  // The hand presses hairs flat and pulls them along.
+  vec3 pd=a.xyz-F[29].xyz;float g=exp(-dot(pd,pd)*.075)*F[29].w;vec3 mv=F[30].xyz-n*dot(n,F[30].xyz);
+  f=normalize(f+mv*g*1.6);lift*=.72*(1.-.75*g);
+  // Neighbours gather into locks.
+  float cell=.34+.30*a.w;vec3 cc=a.xyz/cell,ci=floor(cc),lock=(ci+.2+.6*h33(ci+5.))*cell,lr=h33(ci+17.)-.5;
+  vec3 side3=cross(n,f);
+  vec3 dir=normalize(f+n*(lift*(.75+.6*r2.x)+.05)+side3*((r.y-.5)*(.17+.30*down)+lr.x*.13)+n*lr.y*.05);
+  vec3 to=lock-a.xyz;to-=n*dot(to,n);float len=length(to);to*=min(1.,.5*a.w/max(len,1e-3));
+  vec3 bend=(f*.30-n*(.20+.25*lift)+side3*(r2.y-.5)*.12+vec3(0,-.10,0))*L;
+  vec3 base=a.xyz-n*.04,p=base+dir*L*t+bend*t*t+to*.22*t*t,tan=normalize(dir*L+bend*2.*t+to*.44*t);
+  {float w=t*11.+r.x*6.3;p+=side3*sin(w)*L*.045*down*t;tan=normalize(tan+side3*cos(w)*.45*down);}
+  // Stay outside the skin.
+  float under=dot(p-a.xyz,n)-min(.09,.24*L)*smoothstep(0.,.4,t);p-=n*min(0.,under);
+#endif
+  vec3 w=tan;pose(a.xyz,n,d.x,d.y,c.w,p,w);tan=w;{vec3 z=a.xyz,m=n;pose(a.xyz,n,d.x,d.y,c.w,z,m);n=m;
+    if(F[31].w>.004){ // Wind lays hair over along the skin, lifts it when it blows against the lie, and leaves the length alone.
+      vec3 W=F[31].xyz*gust(z),q=p-z,W1=W-n*dot(W,n);float l=length(q),along=dot(normalize(tan+n*1e-4),W);
+#ifdef WHISKER
+      vec3 push=W*t*(.26+.07*sin(TIME*23.+r.x*40.)*F[31].w);
+#else
+      float open=1.-.55*max(0.,dot(n,W)/F[31].w),flap=1.+.30*F[31].w*sin(TIME*(13.+9.*r.x)+r.y*40.);
+      vec3 push=(W1*1.55*open*flap+n*(max(0.,-along)*.75-max(0.,-dot(W,n))*.25))*t;
+#endif
+      vec3 q2=q+push*l;q2*=l/max(length(q2),1e-4);
+#ifndef WHISKER
+      q2+=n*max(0.,min(.09,.24*L)*smoothstep(0.,.4,t)-dot(q2,n));
+#endif
+      p=z+q2;tan=normalize(tan+push*1.7);}
+  }
+  vec3 v=EYE-p;float dist=length(v);v/=dist;
+#ifdef WHISKER
+  float wide=mix(.0115,.0012,t)*(.7+.3*L/6.);
+#else
+  float wide=mix(mix(.0030,.0042,guard),.0019,down)*uWide*more*mix(.65,1.,smoothstep(0.,.45,t))*(1.-.90*t*t*t)*grown;
+#endif
+#ifdef LIGHT
+  wide=max(wide*2.2,.028);vec3 s=normalize(cross(tan,SUN));gl_Position=SVP*vec4(p+s*side*wide,1);
+#else
+  float px=F[10].z*dist*.5,shown=max(wide,px*.62);vA.w=wide/shown;
+#ifndef WHISKER
+  // Four samples cannot show very faint hairs, so draw fewer of them, each clear enough to count.
+  // The choice is made once for a whole hair, so none is torn.
+  {float seen=mix(mix(.0030,.0042,guard),.0019,down)*uWide*more*grown/(F[10].z*length(EYE-a.xyz)*.31);if(seen<.4){if(fract(r.x*7.3+r2.x)*.4>seen){gl_Position=vec4(2,2,2,1);return;}vA.w=min(1.,vA.w*.4/max(seen,.001));}}
+#endif
+  vec3 s=normalize(cross(tan,v));p+=s*side*shown;gl_Position=VP*vec4(p,1);
+#ifndef WHISKER
+  {vec3 z=a.xyz,m=c.xyz;pose(a.xyz,c.xyz,d.x,d.y,c.w,z,m);if(dot(m,normalize(EYE-z))<(F[32].x>.02&&a.y>19.5&&a.y<25.4&&a.z>4.6?-.40:-.62))gl_Position=vec4(2,2,2,1);} // the far side, a whole hair at a time
+#endif
+#endif
+  vP=p;vT=tan;vN=n;vC=vec3(side,0.,1.);
+#ifndef WHISKER
+  vC.y=down+guard*2.;
+#ifndef LIGHT
+  // Too few hairs to go round means wide ones. Each is then drawn as a bundle of fine hairs, no finer than a pixel.
+  vC.z=clamp(floor(min(more*uWide*1.1,2.*mix(mix(.0030,.0042,guard),.0019,down)*uWide*more/(F[10].z*length(EYE-a.xyz)*.9))+.5),1.,9.);
+#endif
+#endif
+  vA.xyz=vec3(t,sky,r.y);float wm=floor(d.w)/63.;vB=vec4(d.z,fract(d.w),wm,1.);
+#ifndef WHISKER
+  vB.w=.86+.28*h33(floor(a.xyz/(.34+.30*a.w))+17.).z;
+#endif
+}
+"#
+const FS_HAIR: str = r#"
+in vec3 vP,vT,vN;in vec4 vA,vB;in vec3 vC;layout(location=0) out vec4 o;
+float gs(float x,float b){return exp(-x*x/(2.*b*b));}
+// Fur, after Yan and others: a mirror lobe, a lobe through and back that takes the hair's colour, light passing through,
+// and the wide soft glow of the pith that fills most of an animal hair.
+vec3 hair(vec3 T,vec3 V,vec3 L,vec3 N,vec3 c,float thin){
+  float tl=dot(T,L),tv=dot(T,V),cl=sqrt(max(0.,1.-tl*tl)),half_=asin(clamp(tl,-1.,1.))+asin(clamp(tv,-1.,1.));
+  vec3 lp=normalize(L-T*tl),vp=normalize(V-T*tv);float cp=dot(lp,vp);
+  float up=dot(N,L),wrap=clamp((up+.35)/1.35,0.,1.);
+  vec3 deep=pow(max(c,vec3(1e-4)),vec3(.72));
+  float R=gs(half_*.5+.06,.10)*sqrt(max(0.,.5+.5*cp))*.048,TRT=gs(half_*.5-.09,.20)*(.35+.65*pow(max(0.,cp),2.))*.24,TT=gs(half_*.5,.24)*pow(max(0.,-cp),3.)*.55*thin;
+  vec3 pith=c*(.40+.18*cp)*cl;
+  return (vec3(R)*smoothstep(-.1,.35,up)+deep*c*TRT*3.+deep*TT)*cl+pith*wrap;}
+void main(){
+  vec3 T=normalize(vT),N=normalize(vN),V=normalize(EYE-vP);float t=vA.x,sky_=vA.y,own=vA.z,x=vC.x,here=1.;
+#ifndef WHISKER
+  if(vC.z>1.5){float u=(x*.5+.5)*vC.z,k=min(floor(u),vC.z-1.);x=(u-k)*2.-1.;own=fract(vA.z*7.13+k*.6180);t=min(1.,t*(.86+.5*fract(own*5.7+k*.41)));here=smoothstep(1.,.90,t);}
+#endif
+  float round_=sqrt(max(0.,1.-x*x*.92));N=normalize(N+cross(T,V)*x*.45); // a strand is round, not a ribbon
+#ifdef WHISKER
+  vec3 c=mix(vec3(.80,.78,.74),F[19].rgb,.4);if(lum(F[19].rgb)<.1)c=vec3(.06);float d=depthIn(vP,.6,.3),deep=1.;
+#else
+  float down=step(.5,vC.y)*step(vC.y,1.5),guard=step(1.5,vC.y);
+  // Down is pale, plain and matt. Bands and stripes belong to the longer hairs.
+  vec3 c=coatOf(vB.x*(1.-.25*down),vB.y,vB.z,mix(t,.18+.5*t,down),own);c=mix(c,mix(vec3(lum(c)),c,.72)*1.10,down)*(.74+.52*own)*vB.w*mix(1.,.82,guard);
+  float d=depthIn(vP,.10,.42),deep=mix(.24,1.,smoothstep(0.,.70,t*mix(1.,.62,down)));
+#endif
+  vec3 light=vec3(.05,.035,.025)+.95*exp(-d*mix(vec3(1.7,1.95,2.2),vec3(.72,.86,1.04),clamp(lum(c)*1.4,0.,1.)));
+  float thin=mix(.25,1.,t);
+  vec3 l=hair(T,V,SUN,N,c,thin)*F[26].rgb*F[9].w*light;
+  float edge=smoothstep(-.35,.5,dot(N,F[28].xyz));
+  l+=hair(T,V,F[28].xyz,N,c,thin)*vec3(.62,.60,.62)*2.2*edge*deep*(.25+.75*sky_);
+  vec3 b=normalize(N*.75+V*.25);b=normalize(b-T*dot(b,T)*.6);
+  l+=c*sky(b)*sky_*deep*.84+vec3(.006)*sky(reflect(-V,b))*sky_*deep;
+  l*=mix(.55,1.,round_);o=vec4(squeeze(l),clamp(vA.w*here,0.,1.));}
+"#
+const VS_EYE: str = r#"
+layout(location=0) in vec3 aP;out vec3 vP,vL,vW,vV,vS;flat out float vSide;
+void main(){float s=gl_InstanceID==0?1.:-1.;vec3 m=vec3(s,1,1);
+  float yaw=F[15].x*s,pit=F[15].y;vec3 p=spin(spin(aP,vec3(1,0,0),-pit),vec3(0,1,0),yaw); // the eye turns in its socket
+  vec3 u=EU*m,v=EV*m,f=EF*m,w=EYE0*m+(u*p.x+v*p.y+f*p.z)*1.27,x=w;nod(1.,w,u);x=w;vec3 d=vec3(0);nod(1.,d,v);d=vec3(0);nod(1.,d,f);
+  vP=w;vS=p;vL=aP;vSide=s;vec3 e=EYE-w,q=vec3(dot(e,u),dot(e,v),dot(e,f));vV=spin(spin(q,vec3(0,1,0),-yaw),vec3(1,0,0),pit);
+  q=vec3(dot(SUN,u),dot(SUN,v),dot(SUN,f));vW=spin(spin(q,vec3(0,1,0),-yaw),vec3(1,0,0),pit);gl_Position=VP*vec4(w,1);}
+"#
+const FS_EYE: str = r#"
+in vec3 vP,vL,vW,vV,vS;flat in float vSide;layout(location=0) out vec4 o;
+float ridge(vec2 p){return 1.-abs(n2(p)*2.-1.);}
+// The room as the cornea sees it: a tall window with bars, a pale wall, a dark floor.
+vec3 room(vec3 d){vec3 r=normalize(cross(vec3(0,1,0),SUN)),u=cross(SUN,r);float z=dot(d,SUN);vec3 c=sky(d)*.55;
+  if(z>0.){vec2 q=vec2(dot(d,r),dot(d,u))/z;vec2 a=abs(q)/vec2(.36,.52);float w=(1.-smoothstep(.94,1.,a.x))*(1.-smoothstep(.95,1.,a.y));
+    float bar=smoothstep(.012,.024,abs(q.x))*smoothstep(.012,.024,abs(q.y-.08));c+=F[26].rgb*w*bar*9.*mix(.7,1.,smoothstep(-.5,.5,q.y))*max(F[9].w,.12);}
+  return c;}
+void main(){
+  vec3 v=normalize(vV),L=normalize(vW),p=vL;bool dome=length(p.xy)<.745&&p.z>0.;
+  vec3 n=dome?normalize(p-vec3(0,0,.406)):normalize(p);
+  // Shade cast by the lids, which close with the blink.
+  float x=vS.x/.82,k=max(0.,1.-x*x),top=.74*pow(k+1e-6,.58),low=-.62*pow(k+1e-6,.68),b=vSide>0.?F[14].x:F[14].y,edge=mix(top,mix(top,low,.72),b);
+  float lid=smoothstep(-.02,.42,edge-vS.y)*smoothstep(-.04,.16,vS.y-low);
+  float key=F[9].w*smoothstep(.0,.30,edge-vS.y-L.y*.10)*smoothstep(-.1,.35,dot(normalize(p),L));
+  // Into the eye: bend the ray at the surface, then find the iris behind it.
+  vec3 d=refract(-v,n,1./1.336);float h=.70,t=(h-p.z)/min(d.z,-.05);vec2 q=p.xy+d.xy*t;float r=length(q)/.735,a=atan(q.y,q.x);
+  float open=F[14].z,hp=mix(.50,.60,open),wp=mix(.035,.555,pow(open,1.25)),bulge=mix(.0,1.,smoothstep(.1,.75,open));
+  vec2 e=abs(q)/vec2(wp,hp);float pu=mix(e.x+e.y*e.y,length(e),bulge),fw=max(fwidth(pu),.02);
+  float hole=1.-smoothstep(1.-fw,1.+fw,pu+(n2(vec2(a*14.,3.))-.5)*.05);
+  // Iris: fibres run out from the pupil and fold as it opens.
+  float in_=clamp((pu-1.)/max(.25,(.735/max(wp,.12)-1.)),0.,1.);in_=clamp((r-mix(.12,.75,open)*.8)/(1.-mix(.12,.75,open)*.8),0.,1.);
+  float w1=n2(q*5.+7.)*.35,f1=ridge(vec2(a*21.+w1*5.,r*2.6)),f2=ridge(vec2(a*47.+w1*7.,r*5.+3.)),f3=n2(vec2(a*90.,r*9.)),crypt=smoothstep(.62,.86,n2(q*vec2(9.,9.)+20.)*.6+f1*.4);
+  vec3 c=mix(F[20].rgb,F[21].rgb,smoothstep(.15,.95,in_+(f1-.5)*.35));
+  c*=.42+.55*f1*f1+.32*f2*f2+.22*f3;c*=1.-.45*crypt;c=mix(c,c*vec3(1.25,.92,.55),smoothstep(.75,.2,n2(q*3.+3.))*.35);
+  c*=1.-.65*smoothstep(.40,.0,pu-1.)*(1.-hole);                       // dark collar round the pupil
+  c*=mix(1.,.10,smoothstep(.84,1.0,r));                               // limbal ring
+  // The cornea throws a bright crescent on the side away from the light.
+  float cau=pow(clamp(.5-.5*dot(normalize(q+1e-4),normalize(L.xy+1e-4)),0.,1.),2.5)*smoothstep(.2,.85,r);
+  float wall=smoothstep(1.,.62,r+dot(normalize(q+1e-4),normalize(L.xy+1e-4))*.16*(1.-L.z*.5));
+  vec3 lit=c*(F[26].rgb*key*(.34*wall+1.15*cau)*max(.25,L.z)+sky(EF)*lid*.62);
+  vec3 shine=vec3(.16,.62,.27)*pow(max(0.,dot(v,vec3(0,0,1))),5.)*F[14].w*.85*(1.-.45*length(q)/.6);
+  vec3 pupil=vec3(.0016)+shine;vec3 inside=mix(lit,pupil,hole);
+  // White of the eye, mostly hidden, darkest beside the iris.
+  vec3 white=vec3(.44,.33,.28)*(.55+.2*n2(p.xy*9.));white=mix(vec3(.030,.018,.012),white,smoothstep(.74,.92,length(p.xy)));
+  white*=(F[26].rgb*key*.3+sky(EF)*lid*.4);
+  float rim=smoothstep(.70,.745,length(p.xy));vec3 l=dome?mix(inside,white,rim):white;
+  // Tear film: the room, mirrored.
+  vec3 nw=normalize(vP-EYE);float s=vSide;vec3 u=EU*vec3(s,1,1),vv=EV*vec3(s,1,1),f=EF*vec3(s,1,1),z=vec3(0);nod(1.,z,u);z=vec3(0);nod(1.,z,vv);z=vec3(0);nod(1.,z,f);
+  float yaw=F[15].x*s,pit=F[15].y;vec3 g=spin(spin(n,vec3(1,0,0),-pit),vec3(0,1,0),yaw);vec3 N=normalize(u*g.x+vv*g.y+f*g.z);
+  vec3 R=reflect(nw,N);float fr=.024+.976*pow(1.-max(0.,dot(-nw,N)),5.);
+  l+=room(R)*fr*mix(.12,1.,smoothstep(.0,.22,edge-vS.y))*mix(.35,1.,lid);
+  // Wet line where the lower lid meets the eye.
+  float wet=smoothstep(.07,.02,abs(vS.y-low-.035))*smoothstep(1.,.7,abs(x));l+=wet*(sky(vec3(0,1,0))*.10+F[26].rgb*key*.05);
+  l*=mix(.25,1.,lid);o=vec4(squeeze(l),1);}
+"#
+const FS_BACK: str = r#"
+in vec2 vU;layout(location=0) out vec4 o;uniform sampler2D uGround;
+vec3 wall(vec3 d){float y=d.y;vec3 c=mix(vec3(.155,.128,.108),vec3(.075,.070,.072),smoothstep(-.1,.75,y));
+  float g=max(0.,dot(normalize(d.xz+1e-5),normalize(vec2(-SUN.x,-SUN.z)*vec2(1.,1.)))),beam=pow(g,3.)*exp(-pow((y-.02)*2.2,2.));
+  return (c+vec3(.52,.36,.22)*beam*.42)*mix(.10,1.,F[9].w);}
+void main(){vec2 q=vU*2.-1.;vec3 d=normalize(F[25].xyz+F[23].xyz*q.x+F[24].xyz*q.y),c=wall(d);
+  if(d.y<-.001){float t=-EYE.y/d.y;vec3 p=EYE+d*t;float r=length(p.xz);
+    float sh=0.;{vec4 z=SVP*vec4(p,1);vec3 k=z.xyz*.5+.5;float a=h21(gl_FragCoord.xy)*6.283;for(int i=0;i<24;i++){float w=sqrt((float(i)+.5)/24.),b=a+float(i)*2.39996;float e=textureLod(uShadow,k.xy+vec2(cos(b),sin(b))*w*(.012+.0012*max(0.,-p.x-p.z)),0.).r;sh+=(e>.9999||k.z-e<.004)?1.:0.;}sh/=24.;if(any(lessThan(k.xy,vec2(0)))||any(greaterThan(k.xy,vec2(1))))sh=1.;}float ao=textureLod(uGround,p.xz/80.+.5,0.).r;if(abs(p.x)>39.||abs(p.z)>39.)ao=1.;
+    vec3 f=vec3(.205,.158,.122)*(F[26].rgb*F[9].w*SUN.y*sh*.62+sky(vec3(0,1,0))*ao*ao*1.1)*.52;
+    f*=.96+.08*n2(p.xz*vec2(1.3,11.));c=mix(f,c,smoothstep(28.,150.,r));}
+  o=vec4(squeeze(c),1);}
+"#
+const FS_DOWN: str = r#"
+uniform sampler2D uA;in vec2 vU;out vec4 o;uniform float uFirst;
+void main(){vec2 e=1./vec2(textureSize(uA,0));vec3 s=vec3(0);float w=0.;for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){vec3 c=textureLod(uA,vU+vec2(i,j)*e*1.4,0.).rgb;if(uFirst>.5)c=min(loosen(c),vec3(60.));float k=(i==0?2.:1.)*(j==0?2.:1.);if(uFirst>.5)k/=1.+lum(c);s+=c*k;w+=k;}o=vec4(s/w,1);}
+"#
+const FS_UP: str = r#"
+uniform sampler2D uA,uB;in vec2 vU;out vec4 o;
+void main(){vec2 e=1./vec2(textureSize(uB,0));vec3 s=vec3(0);for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++)s+=textureLod(uB,vU+vec2(i,j)*e,0.).rgb*(i==0?2.:1.)*(j==0?2.:1.);o=vec4(textureLod(uA,vU,0.).rgb+s/16.,1);}
+"#
+const FS_TONE: str = r#"
+uniform sampler2D uA,uB;in vec2 vU;out vec4 o;
+vec3 film(vec3 c){c=mat3(.59719,.07600,.02840,.35458,.90834,.13383,.04823,.01566,.83777)*c;c=(c*(c+.0245786)-.000090537)/(c*(.983729*c+.4329510)+.238081);return clamp(mat3(1.60475,-.10208,-.00327,-.53108,1.10813,-.07276,-.07367,-.00605,1.07602)*c,0.,1.);}
+void main(){vec3 c=loosen(textureLod(uA,vU,0.).rgb);c=mix(c,textureLod(uB,vU,0.).rgb/5.,.07)*F[10].w*1.5;vec2 q=vU-.5;c*=1.-dot(q,q)*.55;c=film(c);
+  c=mix(c*12.92,1.055*pow(max(c,1e-5),vec3(1./2.4))-.055,step(.0031308,c));o=vec4(c+(h21(gl_FragCoord.xy+fract(TIME)*61.)-.5)/200.,1);}
+"#
+// Enlarges the finished picture along its edges, so hairs stay thin when a slow phone draws fewer pixels.
+const FS_BIG: str = r#"
+uniform highp sampler2D uA;uniform vec2 uOut;out vec4 o;
+vec3 px(ivec2 p){return texelFetch(uA,clamp(p,ivec2(0),textureSize(uA,0)-1),0).rgb;}
+float cubic(float x){return x<1.?(1.35*x-2.35)*x*x+1.:x<2.?-.65*(((x-5.)*x+8.)*x-4.):0.;}
+void main(){
+  vec2 p=gl_FragCoord.xy/uOut*vec2(textureSize(uA,0))-.5,b=floor(p),f=p-b;ivec2 q=ivec2(b);vec3 c[16];float l[16];
+  for(int i=0;i<16;i++){c[i]=px(q+ivec2(i&3,i>>2)-1);l[i]=dot(c[i],vec3(.3,.59,.11));}
+  vec2 t=vec2(0);float e=0.;
+  for(int i=0;i<4;i++){int k=5+(i&1)+(i>>1)*4;vec2 g=vec2(l[k+1]-l[k-1],l[k+4]-l[k-4]);float w=((i&1)==1?f.x:1.-f.x)*((i>>1)==1?f.y:1.-f.y);t+=w*vec2(g.x*g.x-g.y*g.y,2.*g.x*g.y);e+=w*dot(g,g);}
+  float m=length(t),k=m/(e+1e-5)*smoothstep(.0004,.012,e);vec2 n=vec2(1,0);if(m>1e-7){float a=.5*atan(t.y,t.x);n=vec2(cos(a),sin(a));}
+  vec3 s=vec3(0),lo=min(min(c[5],c[6]),min(c[9],c[10])),hi=max(max(c[5],c[6]),max(c[9],c[10]));float sum=0.;
+  for(int i=0;i<16;i++){vec2 d=vec2(i&3,i>>2)-1.-f;float w=cubic(length(vec2(dot(d,n),dot(d,vec2(-n.y,n.x))*mix(1.,.55,k))));s+=c[i]*w;sum+=w;}
+  vec3 room=(hi-lo)*.12;o=vec4(clamp(s/sum,lo-room,hi+room),1.);}
+"#
+
+fn say(mut out: [u8], mut n: u64, s: str) {
+    if n + s.len > out.len() { return }
+    for i in 0..s.len { out[n + i] = std.text.byte(s, i) }
+    n += s.len
+}
+/// Source of one half (0 vertex, 1 fragment) of a program. Returns 0 past the last.
+/// 0 backdrop, 1 skin, 2 skin depth, 3 hair, 4 hair depth, 5 whisker, 6 eye, 7 shrink, 8 grow, 9 finish, 10 enlarge
+@export("g_shader")
+pub fn g_shader(id: u32, half: u32, mut out: [u8]) -> u32 {
+    if id > 10u32 { return 0 }
+    let n = 0u64
+    say(mut out, mut n, TOP)
+    if id == 2u32 || id == 4u32 { say(mut out, mut n, "#define LIGHT\n") }
+    if id == 5u32 { say(mut out, mut n, "#define WHISKER\n") }
+    if (id >= 1u32 && id <= 6u32) { say(mut out, mut n, POSE) }
+    if half == 0 {
+        match id {
+            1 | 2 => say(mut out, mut n, VS_SKIN),
+            3 | 4 | 5 => say(mut out, mut n, VS_HAIR),
+            6 => say(mut out, mut n, VS_EYE),
+            _ => say(mut out, mut n, VS_FULL),
+        }
+        return n.to_u32()
+    }
+    if id == 0u32 || id == 1u32 || id == 3u32 || id == 5u32 { say(mut out, mut n, SHADE) }
+    match id {
+        0 => say(mut out, mut n, FS_BACK),
+        1 => say(mut out, mut n, FS_SKIN),
+        2 | 4 => say(mut out, mut n, FS_DEPTH),
+        3 | 5 => say(mut out, mut n, FS_HAIR),
+        6 => say(mut out, mut n, FS_EYE),
+        7 => say(mut out, mut n, FS_DOWN),
+        8 => say(mut out, mut n, FS_UP),
+        9 => say(mut out, mut n, FS_TONE),
+        _ => say(mut out, mut n, FS_BIG),
+    }
+    n.to_u32()
+}

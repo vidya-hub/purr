@@ -1,0 +1,333 @@
+namespace cat
+
+// What the cat is doing, and where it is seen from.
+const T: u64 = 0
+const CAM: u64 = 1        // yaw, pitch, distance, target
+const WANT: u64 = 7       // the same, being eased towards
+const HEAD_AT: u64 = 13   // yaw, pitch, roll
+const GAZE: u64 = 16
+const BLINK: u64 = 18     // how shut, time to the next, progress, how slow
+const PUPIL: u64 = 22
+const LIGHT: u64 = 23
+const KEEN: u64 = 24
+const PURR: u64 = 25
+const PET: u64 = 26       // place, strength, movement
+const EARS: u64 = 33      // twitch left, right, time to the next
+const LOOK: u64 = 36      // idle: time left, yaw, pitch
+const RND: u64 = 39
+const LAST: u64 = 40      // pointer
+const REST: u64 = 42      // how long the pointer has been still
+const TAIL_T: u64 = 43
+const SOLIDS: u64 = 44
+const ASPECT: u64 = 45
+const TILT: u64 = 46
+const BREATH: u64 = 47    // place in the breath, 0 to 1, out first
+const WIND: u64 = 48      // x, z, eased
+const MOUTH: u64 = 51     // jaw angle, lips, time to the next yawn, progress of this one
+
+@export("g_life_size")
+pub fn g_life_size() -> u32 { 64u32 }
+@export("g_life_init")
+pub fn g_life_init(mut s: [f32], solids: u32) {
+    for i in 0..s.len() { s[i] = 0.0 }
+    s[SOLIDS] = solids.to_f32()
+    s[ASPECT] = 1.6
+    s[LIGHT] = 0.6
+    s[PUPIL] = 0.3
+    s[BLINK + 1] = 2.5
+    s[MOUTH + 2] = 25.0
+    s[EARS + 2] = 3.0
+    s[RND] = 71.0
+    aim(mut s, 1)
+    s[WANT] = 0.42
+    s[WANT + 1] = 0.05
+    for i in 0..6u64 { s[CAM + i] = s[WANT + i] }
+}
+fn aim(mut s: [f32], view: u64) {
+    let v: [f32; 12] = [96.0f32, 1.5f32, 15.6f32, -0.5f32, 43.0f32, 0.0f32, 23.6f32, 4.0f32, 17.5f32, 0.0f32, 25.3f32, 8.6f32]
+    for i in 0..4u64 { s[WANT + 2 + i] = v[view * 4 + i] }
+    if view == 2 { s[WANT] = clampf(s[WANT], -0.35, 0.35); s[WANT + 1] = 0.02 }
+}
+fn chance(mut s: [f32]) -> f32 {
+    let n = (s[RND].to_u32() * 1021u32 + 24593u32) % 1048573u32
+    s[RND] = n.to_f32()
+    n.to_f32() / 1048573.0f32
+}
+
+@derive(Copy)
+struct Eye { at: V3, r: V3, u: V3, f: V3, tx: f32, ty: f32 }
+fn eye_of(s: [f32]) -> Eye {
+    let y = s[CAM]
+    let p = s[CAM + 1]
+    let f = v3(-sinf(y) * cosf(p), -sinf(p), -cosf(y) * cosf(p))
+    let r = f.cross(v3(0.0, 1.0, 0.0)).norm()
+    let to = v3(s[CAM + 3], s[CAM + 4], s[CAM + 5])
+    let at = to.mad(f, -s[CAM + 2])
+    if at.y < 1.2 { at.y = 1.2 }
+    // Narrow screens widen the view so the cat still fits across.
+    let ty = 0.25f32 * maxf(1.0, 0.92f32 / s[ASPECT])
+    Eye { at: at, r: r, u: r.cross(f), f: f, tx: ty * s[ASPECT], ty: ty }
+}
+pub fn neck_at() -> V3 { v3(0.0, 20.4, 2.6) }
+fn spin(p: V3, axis: V3, a: f32) -> V3 {
+    let c = cosf(a)
+    let n = sinf(a)
+    p.mul(c).add(axis.cross(p).mul(n)).mad(axis, axis.dot(p) * (1.0f32 - c))
+}
+/// The head's turn as one axis times an angle: yaw, then pitch, then roll.
+fn head_turn(s: [f32]) -> V3 {
+    let y = s[HEAD_AT] * 0.5f32
+    let p = -s[HEAD_AT + 1] * 0.5f32
+    let r = s[HEAD_AT + 2] * 0.5f32
+    let cy = cosf(y)
+    let sy = sinf(y)
+    let cp = cosf(p)
+    let sp = sinf(p)
+    let cr = cosf(r)
+    let sr = sinf(r)
+    let w = cy * cp * cr + sy * sp * sr
+    let q = v3(cy * sp * cr + sy * cp * sr, sy * cp * cr - cy * sp * sr, cy * cp * sr - sy * sp * cr)
+    let l = q.len()
+    if l < 0.00001 { return v3(0.0, 0.0, 0.0) }
+    q.mul(2.0f32 * std.f32.atan2(l, w) / l)
+}
+
+/// Input: 0-1 pointer on screen, 2 pointer present, 3 stroking, 4-5 orbit, 6 zoom, 7 light, 8 view (-1 none), 9 aspect,
+/// 10-11 wind towards x and z, 1 at its strongest, 12 place in the breath being heard (-1 none),
+/// 13 mouth: 1 yawn now, 2 keep the teeth showing
+@export("g_live")
+pub fn g_live(mut s: [f32], shape: [f32], inp: [f32], step: f32) {
+    let dt = clampf(step, 0.0, 0.1)
+    s[T] += dt
+    s[ASPECT] = maxf(inp[9], 0.2)
+    if inp[8] >= 0.0 { aim(mut s, inp[8].to_u64()) }
+    s[WANT] -= inp[4] * 2.6f32
+    s[WANT + 1] = clampf(s[WANT + 1] + inp[5] * 1.8f32, -0.10, 1.2)
+    s[WANT + 2] = clampf(s[WANT + 2] * std.f32.exp(inp[6]), 13.0, 150.0)
+    let k = ease(5.0, dt)
+    for i in 0..6u64 { s[CAM + i] += (s[WANT + i] - s[CAM + i]) * k }
+    let c = eye_of(s)
+    let ray = c.f.mad(c.r, inp[0] * c.tx).mad(c.u, inp[1] * c.ty).norm()
+
+    // Where the hand touches: march to the skin as it is posed.
+    let hit = false
+    if inp[3] > 0.5 {
+        let turn = head_turn(s)
+        let ta = turn.len()
+        let ax = if ta > 0.0001 { turn.mul(1.0f32 / ta) } else { v3(0.0, 1.0, 0.0) }
+        let z = maxf(0.0, s[CAM + 2] - 40.0f32)
+        for _i in 0..70u64 {
+            let p = c.at.mad(ray, z)
+            let w = smooth(HY - 8.0f32, HY - 2.0f32, p.y + (p.z - 3.0f32) * 0.25f32)
+            let q = neck_at().add(spin(p.sub(neck_at()), ax, -ta * w))
+            let d = skin(shape, s[SOLIDS].to_u64(), q) - 0.5f32
+            if d < 0.12 {
+                let old = v3(s[PET], s[PET + 1], s[PET + 2])
+                let slid = q.sub(old)
+                if s[PET + 3] > 0.05 && dt > 0.0 {
+                    let g = ease(10.0, dt)
+                    let v = slid.mul(0.04f32 / dt)
+                    let l = v.len()
+                    if l > 1.0 { v = v.mul(1.0f32 / l) }
+                    s[PET + 4] += (v.x - s[PET + 4]) * g
+                    s[PET + 5] += (v.y - s[PET + 5]) * g
+                    s[PET + 6] += (v.z - s[PET + 6]) * g
+                }
+                s[PET] = q.x
+                s[PET + 1] = q.y
+                s[PET + 2] = q.z
+                hit = true
+                break
+            }
+            z += d * 0.85f32
+            if z > 260.0 { break }
+        }
+    }
+    s[PET + 3] += ((if hit { 1.0f32 } else { 0.0f32 }) - s[PET + 3]) * ease(if hit { 9.0 } else { 2.2 }, dt)
+    if !hit { for i in 4..7u64 { s[PET + i] *= 1.0f32 - ease(1.5, dt) } }
+    s[PURR] += ((if hit { 1.0f32 } else { 0.0f32 }) - s[PURR]) * ease(if hit { 0.9 } else { 0.28 }, dt)
+    let calm = s[PURR]
+    // The chest follows the purr when one is playing, and eases to it. Otherwise about one breath in three seconds.
+    s[BREATH] += dt * 0.36f32
+    if inp[12] >= 0.0 { s[BREATH] += wrap_angle((inp[12] - s[BREATH]) * TAU) / TAU * ease(7.0, dt) }
+    if s[BREATH] < 0.0 { s[BREATH] += 1.0 }
+    if s[BREATH] >= 1.0 { s[BREATH] -= 1.0 }
+    for i in 0..2u64 { s[WIND + i] += (clampf(inp[10 + i], -1.0, 1.0) - s[WIND + i]) * ease(1.8, dt) }
+
+    // Attention. A pointer that moves is worth watching; one that stops is not, for long.
+    let mx = inp[0] - s[LAST]
+    let my = inp[1] - s[LAST + 1]
+    let fast = if dt > 0.0 { sqrtf(mx * mx + my * my) / dt } else { 0.0f32 }
+    s[LAST] = inp[0]
+    s[LAST + 1] = inp[1]
+    if inp[2] > 0.5 && fast > 0.03 && !hit { s[REST] = 0.0 } else { s[REST] += dt }
+    s[KEEN] += (clampf(fast * 0.35f32, 0.0, 1.0) * (1.0f32 - calm) - s[KEEN]) * ease(if fast * 0.35f32 > s[KEEN] { 5.0 } else { 0.6 }, dt)
+    let ty = 0.0f32
+    let tp = 0.0f32
+    let me = head(0.0, 0.4, 3.0)
+    if hit {
+        // Lean into the hand.
+        ty = clampf(s[PET] * 0.05f32, -0.3, 0.3)
+        tp = 0.14
+        s[TILT] = -clampf(s[PET] * 0.06f32, -0.25, 0.25)
+    } else if inp[2] > 0.5 && s[REST] < 3.5 {
+        let toy = c.at.mad(ray, s[CAM + 2] * 0.62f32).sub(me)
+        ty = std.f32.atan2(toy.x, toy.z)
+        tp = std.f32.atan2(toy.y, sqrtf(toy.x * toy.x + toy.z * toy.z))
+        s[TILT] = 0.0
+    } else {
+        s[LOOK] -= dt
+        if s[LOOK] < 0.0 {
+            s[LOOK] = 2.5f32 + 4.0f32 * chance(mut s)
+            let at_you = chance(mut s) < 0.6
+            let to = c.at.sub(me)
+            s[LOOK + 1] = if at_you { std.f32.atan2(to.x, to.z) } else { (chance(mut s) - 0.5f32) * 1.3f32 }
+            s[LOOK + 2] = if at_you { std.f32.atan2(to.y, sqrtf(to.x * to.x + to.z * to.z)) } else { (chance(mut s) - 0.45f32) * 0.5f32 }
+            s[TILT] = if at_you && chance(mut s) < 0.3 { (chance(mut s) - 0.5f32) * 0.5f32 } else { 0.0f32 }
+        }
+        ty = s[LOOK + 1]
+        tp = s[LOOK + 2]
+    }
+    ty = clampf(ty, -1.05, 1.05)
+    tp = clampf(tp, -0.45, 0.5)
+    // Cats turn the head far more than the eyes. The eyes lead, then settle.
+    tp += 0.32f32 * maxf(0.0, s[MOUTH] - 0.3f32)
+    let hk = ease(mixf(3.2, 6.5, s[KEEN]) * (1.0f32 - 0.6f32 * calm), dt)
+    s[HEAD_AT] += (ty * 0.88f32 - s[HEAD_AT]) * hk
+    s[HEAD_AT + 1] += (tp * 0.85f32 - s[HEAD_AT + 1]) * hk
+    s[HEAD_AT + 2] += (s[TILT] - s[HEAD_AT + 2]) * ease(2.0, dt)
+    let gk = ease(16.0, dt)
+    s[GAZE] += (clampf(ty - s[HEAD_AT], -0.24, 0.24) - s[GAZE]) * gk
+    s[GAZE + 1] += (clampf(tp - s[HEAD_AT + 1], -0.18, 0.18) - s[GAZE + 1]) * gk
+
+    // Blinks: quick ones now and then, long slow ones when content.
+    s[BLINK + 1] -= dt * (1.0f32 - 0.7f32 * s[KEEN])
+    if s[BLINK + 1] < 0.0 && s[BLINK + 2] <= 0.0 {
+        s[BLINK + 2] = 0.0001
+        s[BLINK + 3] = if chance(mut s) < 0.25f32 + calm { 1.5f32 + chance(mut s) } else { 0.24f32 }
+        s[BLINK + 1] = 3.0f32 + 6.0f32 * chance(mut s)
+    }
+    let shut = 0.0f32
+    if s[BLINK + 2] > 0.0 {
+        s[BLINK + 2] += dt / s[BLINK + 3]
+        let b = s[BLINK + 2]
+        shut = smooth(0.0, 0.4, b) * smooth(1.0, 0.55, b)
+        if b >= 1.0 { s[BLINK + 2] = 0.0 }
+    }
+    let lazy = 0.20f32 + 0.62f32 * smooth(0.25, 1.0, calm) + 0.12f32 * s[LIGHT] * (1.0f32 - s[KEEN])
+    // Wind in the face makes it squint.
+    let facing = v3(sinf(s[HEAD_AT]), 0.0, cosf(s[HEAD_AT]))
+    let gale = maxf(0.0, -(facing.x * s[WIND] + facing.z * s[WIND + 1]))
+    s[BLINK] = maxf(shut, minf(0.85, lazy * (1.0f32 - 0.8f32 * s[KEEN]) + 0.38f32 * gale * gale))
+
+    // The pupil closes to a slit in bright light, and opens in the dark or when something moves.
+    s[LIGHT] += (inp[7] - s[LIGHT]) * ease(4.0, dt)
+    let open = clampf(1.02f32 - s[LIGHT] * 1.15f32 + 0.42f32 * s[KEEN] + 0.012f32 * sinf(s[T] * 2.1f32), 0.04, 1.0)
+    s[PUPIL] += (open - s[PUPIL]) * ease(if open < s[PUPIL] { 5.0 } else { 2.2 }, dt)
+
+    // The mouth. A yawn builds slowly, holds, and shuts quickly.
+    s[MOUTH + 2] -= dt * (1.0f32 - s[KEEN])
+    if hit { s[MOUTH + 2] = maxf(s[MOUTH + 2], 8.0) }
+    if (inp[13] == 1.0 || s[MOUTH + 2] < 0.0) && s[MOUTH + 3] <= 0.0 { s[MOUTH + 3] = 0.0001; s[MOUTH + 2] = 40.0f32 + 50.0f32 * chance(mut s) }
+    let gape = 0.0f32
+    if s[MOUTH + 3] > 0.0 {
+        s[MOUTH + 3] += dt / 4.4f32
+        let y = s[MOUTH + 3]
+        gape = smooth(0.0, 0.42, y) * smooth(1.0, 0.72, y)
+        if y >= 1.0 { s[MOUTH + 3] = 0.0 }
+    }
+    let show = if inp[13] == 2.0 { 1.0f32 } else { 0.0f32 }
+    s[MOUTH] += (maxf(gape * 0.70f32, show * 0.24f32) - s[MOUTH]) * ease(9.0, dt)
+    s[MOUTH + 1] += (maxf(gape * 0.75f32, show) - s[MOUTH + 1]) * ease(9.0, dt)
+    if absf(s[MOUTH]) < 0.0008 && gape + show == 0.0 { s[MOUTH] = 0.0; s[MOUTH + 1] = 0.0 }
+    s[BLINK] = maxf(s[BLINK], minf(1.0, gape * 1.15f32))
+
+    s[EARS + 2] -= dt
+    if s[EARS + 2] < 0.0 {
+        s[EARS + 2] = 1.5f32 + 5.0f32 * chance(mut s)
+        s[EARS + (if chance(mut s) < 0.5 { 0u64 } else { 1u64 })] = 1.0
+    }
+    for i in 0..2u64 { s[EARS + i] = maxf(0.0, s[EARS + i] - dt * 2.6f32) }
+    s[TAIL_T] += dt * (0.7f32 + 2.2f32 * s[KEEN])
+}
+
+fn put3(mut o: [f32], i: u64, v: V3, w: f32) {
+    o[i * 4] = v.x
+    o[i * 4 + 1] = v.y
+    o[i * 4 + 2] = v.z
+    o[i * 4 + 3] = w
+}
+fn put(mut o: [f32], i: u64, x: f32, y: f32, z: f32, w: f32) { put3(mut o, i, v3(x, y, z), w) }
+
+@export("g_frame_size")
+pub fn g_frame_size() -> u32 { 192u32 }
+/// Everything the shaders need. See the list at the top of shaders.blood.
+@export("g_frame")
+pub fn g_frame(s: [f32], look: u32, w: f32, h: f32, mut o: [f32]) {
+    for i in 0..o.len() { o[i] = 0.0 }
+    let c = eye_of(s)
+    // Depth range hugs the subject.
+    let near = maxf(2.0, s[CAM + 2] - 45.0f32)
+    let far = s[CAM + 2] + 80.0f32
+    let a = (far + near) / (near - far)
+    let b = 2.0f32 * far * near / (near - far)
+    let r = c.r.mul(1.0f32 / c.tx)
+    let u = c.u.mul(1.0f32 / c.ty)
+    put(mut o, 0, r.x, u.x, -c.f.x * a, c.f.x)
+    put(mut o, 1, r.y, u.y, -c.f.y * a, c.f.y)
+    put(mut o, 2, r.z, u.z, -c.f.z * a, c.f.z)
+    put(mut o, 3, -r.dot(c.at), -u.dot(c.at), c.f.dot(c.at) * a + b, -c.f.dot(c.at))
+    // The window, high on the cat's left. Its shadow box holds the whole cat.
+    let sun = v3(0.62, 0.66, 0.62).norm()
+    let sr = v3(0.0, 1.0, 0.0).cross(sun).norm()
+    let su = sun.cross(sr)
+    let mid = v3(1.5, 18.0, -1.0)
+    let e = 1.0f32 / 24.0f32
+    let ez = 1.0f32 / 40.0f32
+    put(mut o, 4, sr.x * e, su.x * e, -sun.x * ez, 0.0)
+    put(mut o, 5, sr.y * e, su.y * e, -sun.y * ez, 0.0)
+    put(mut o, 6, sr.z * e, su.z * e, -sun.z * ez, 0.0)
+    put(mut o, 7, -sr.dot(mid) * e, -su.dot(mid) * e, sun.dot(mid) * ez, 1.0)
+    put3(mut o, 8, c.at, s[T])
+    let day = s[LIGHT]
+    put3(mut o, 9, sun, mixf(0.10, 1.0, day))
+    put(mut o, 10, w, h, 2.0f32 * c.ty / h, mixf(1.5, 1.0, day))
+    let breath = 0.5f32 + 0.5f32 * cosf(s[BREATH] * TAU)
+    put3(mut o, 11, head_turn(s), breath + s[PURR] * 0.10f32 * sinf(s[T] * 151.0f32))
+    put3(mut o, 12, neck_at(), (0.24f32 * sinf(s[TAIL_T]) + 0.12f32 * sinf(s[TAIL_T] * 1.7f32)) * (0.35f32 + s[KEEN]))
+    let tl = s[EARS]
+    let tr = s[EARS + 1]
+    let blow = sqrtf(s[WIND] * s[WIND] + s[WIND + 1] * s[WIND + 1])
+    let back = 0.35f32 * s[PURR] + 0.55f32 * maxf(0.0, s[MOUTH] - 0.3f32) + 0.30f32 * blow * (1.0f32 + 0.25f32 * sinf(s[T] * 9.0f32) * blow)
+    put(mut o, 13, 0.10f32 * s[KEEN] - back - 0.5f32 * tl * sinf(tl * 19.0f32), -0.10f32 * back, 0.10f32 * s[KEEN] - back - 0.5f32 * tr * sinf(tr * 19.0f32), -0.10f32 * back)
+    put(mut o, 14, s[BLINK], s[BLINK], s[PUPIL], smooth(0.32, 0.0, day))
+    put(mut o, 15, s[GAZE], s[GAZE + 1], s[KEEN], s[PURR])
+    tint(look, mut o)
+    put3(mut o, 23, c.r.mul(c.tx), 0.0)
+    put3(mut o, 24, c.u.mul(c.ty), 0.0)
+    put3(mut o, 25, c.f, near)
+    put(mut o, 26, 5.4, 4.7, 3.9, 0.0)
+    put(mut o, 27, 0.56, 0.60, 0.70, 0.0)
+    put3(mut o, 28, v3(-0.72, 0.42, -0.62).norm(), 0.0)
+    put3(mut o, 29, v3(s[PET], s[PET + 1], s[PET + 2]), s[PET + 3])
+    put3(mut o, 30, v3(s[PET + 4], s[PET + 5], s[PET + 6]), 0.0)
+    put(mut o, 31, s[WIND], 0.0, s[WIND + 1], blow)
+    put(mut o, 32, s[MOUTH], s[MOUTH + 1], smooth(0.28, 0.64, s[MOUTH]), 0.0)
+}
+/// Coat, eye and nose colours.
+/// Each: stripe, ground, warm, white (rgb, then stripe strength, banding, warmth, white share), iris in and out, nose.
+fn tint(look: u32, mut o: [f32]) {
+    let t: [f32; 140] = [
+        // Brown tabby
+        0.020f32, 0.014f32, 0.010f32, 1.0f32, 0.235f32, 0.165f32, 0.100f32, 1.0f32, 0.36f32, 0.185f32, 0.075f32, 0.8f32, 0.72f32, 0.66f32, 0.57f32, 1.0f32, 0.42f32, 0.50f32, 0.10f32, 0.0f32, 0.55f32, 0.36f32, 0.06f32, 0.0f32, 0.40f32, 0.15f32, 0.12f32, 0.0f32,
+        // Ginger
+        0.340f32, 0.115f32, 0.030f32, 1.0f32, 0.62f32, 0.33f32, 0.135f32, 0.35f32, 0.60f32, 0.27f32, 0.085f32, 0.6f32, 0.80f32, 0.73f32, 0.62f32, 1.0f32, 0.62f32, 0.42f32, 0.08f32, 0.0f32, 0.62f32, 0.28f32, 0.04f32, 0.0f32, 0.62f32, 0.28f32, 0.22f32, 0.0f32,
+        // Silver tabby
+        0.018f32, 0.018f32, 0.020f32, 1.0f32, 0.50f32, 0.49f32, 0.47f32, 0.5f32, 0.42f32, 0.38f32, 0.33f32, 0.4f32, 0.80f32, 0.79f32, 0.76f32, 1.0f32, 0.30f32, 0.58f32, 0.20f32, 0.0f32, 0.16f32, 0.42f32, 0.16f32, 0.0f32, 0.50f32, 0.20f32, 0.17f32, 0.0f32,
+        // Black
+        0.010f32, 0.009f32, 0.009f32, 0.5f32, 0.016f32, 0.013f32, 0.012f32, 0.2f32, 0.030f32, 0.018f32, 0.012f32, 0.5f32, 0.020f32, 0.017f32, 0.015f32, 0.6f32, 0.62f32, 0.50f32, 0.07f32, 0.0f32, 0.66f32, 0.34f32, 0.03f32, 0.0f32, 0.035f32, 0.028f32, 0.028f32, 0.0f32,
+        // White
+        0.74f32, 0.70f32, 0.63f32, 0.3f32, 0.80f32, 0.76f32, 0.69f32, 0.1f32, 0.78f32, 0.70f32, 0.60f32, 0.3f32, 0.84f32, 0.81f32, 0.75f32, 1.0f32, 0.26f32, 0.48f32, 0.72f32, 0.0f32, 0.10f32, 0.26f32, 0.58f32, 0.0f32, 0.72f32, 0.36f32, 0.32f32, 0.0f32]
+    let k = (if look > 4u32 { 0u64 } else { look.to_u64() }) * 28
+    for i in 0..28u64 { o[64 + i] = t[k + i] }
+}

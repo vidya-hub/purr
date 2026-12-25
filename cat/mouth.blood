@@ -1,0 +1,204 @@
+namespace cat
+
+// The mouth: gums, all 30 teeth, the tongue and the lining, in the skin's vertex layout.
+// Slot 14 says how far a point goes with the lower jaw. Slot 17: 5 tooth, 6 gum, 7 tongue, 8 lining. Slot 15: how deep in the mouth.
+struct Pot { n: u64, k: u64 }
+
+fn point(mut v: [f32], mut c: Pot, p: V3, n: V3, jaw: f32, mat: f32, tip: f32) {
+    let o = c.n * VS
+    for q in 0..VS { v[o + q] = 0.0 }
+    v[o] = p.x
+    v[o + 1] = p.y
+    v[o + 2] = p.z
+    v[o + 3] = n.x
+    v[o + 4] = n.y
+    v[o + 5] = n.z
+    v[o + 12] = 1.0
+    // Far back the jaw's flesh hangs from the cheek, and opens less.
+    v[o + 14] = if jaw == 1.0 { mixf(0.56, 1.0, smooth(2.3, 4.0, p.z - HZ)) } else { jaw }
+    v[o + 15] = clampf((p.z - HZ - 1.0f32) / 3.4f32, 0.0, 1.0)
+    v[o + 16] = tip
+    v[o + 17] = mat
+    v[o + 19] = 1.0
+    c.n += 1
+}
+/// Joins the last `rows` rings of `ring` points into a skin.
+fn weave(mut ix: [u32], mut c: Pot, first: u64, rows: u64, ring: u64) {
+    for i in 0..(rows - 1) { for j in 0..ring {
+        let a = (first + i * ring + j).to_u32()
+        let b = (first + i * ring + (j + 1) % ring).to_u32()
+        let r = ring.to_u32()
+        let k = c.k
+        ix[k] = a; ix[k + 1] = b; ix[k + 2] = a + r; ix[k + 3] = a + r; ix[k + 4] = b; ix[k + 5] = b + r
+        c.k += 6
+    } }
+}
+/// A tooth: from its root along `up`, curving towards `lean`, wide `w` across the jaw line and `d` through it.
+fn tooth(mut v: [f32], mut ix: [u32], mut c: Pot, root: V3, up: V3, lean: V3, along: V3, w: f32, d: f32, long: f32, blunt: f32, jaw: f32) {
+    let first = c.n
+    let out = along.cross(up).norm()
+    for i in 0..9u64 {
+        let t = i.to_f32() / 8.0f32
+        let r = std.f32.pow(maxf(0.0, 1.0f32 - std.f32.pow(t, blunt)), 0.62) * (1.0f32 + 0.16f32 * sinf(minf(1.0, t * 2.6f32) * PI))
+        let m = root.mad(up, long * (t * 1.18f32 - 0.18f32)).mad(lean, long * t * t)
+        for j in 0..10u64 {
+            let a = j.to_f32() / 10.0f32 * TAU
+            let n = along.mul(cosf(a) / w).mad(out, sinf(a) / d).norm()
+            point(mut v, mut c, m.mad(along, cosf(a) * w * r).mad(out, sinf(a) * d * r), n.mad(up, t * t * 0.9f32).norm(), jaw, 5.0, t)
+        }
+    }
+    weave(mut ix, mut c, first, 9, 10)
+}
+/// Half a jaw's outline from the front (0) to the back (1), on the cat's left.
+fn arch(t: f32, lower: bool) -> V3 {
+    let p: [f32; 12] = if lower { [0.0f32, 4.34f32, 0.34f32, 4.31f32, 0.60f32, 4.10f32, 0.80f32, 3.45f32, 0.98f32, 2.75f32, 1.08f32, 2.0f32] } else { [0.0f32, 4.58f32, 0.42f32, 4.55f32, 0.76f32, 4.30f32, 0.98f32, 3.55f32, 1.18f32, 2.80f32, 1.24f32, 2.0f32] }
+    let x = clampf(t, 0.0, 0.9999) * 5.0f32
+    let i = x.to_u64()
+    let f = x - i.to_f32()
+    let a = if i == 0 { 0u64 } else { i - 1 }
+    let d = if i + 2 > 5 { 5u64 } else { i + 2 }
+    let xa = if i == 0 { -p[2] } else { p[a * 2] }
+    v3(hermite(xa, p[i * 2], p[i * 2 + 2], p[d * 2], f), if lower { -2.56f32 + 0.10f32 * t } else { -1.56f32 }, hermite(p[a * 2 + 1], p[i * 2 + 1], p[i * 2 + 3], p[d * 2 + 1], f))
+}
+fn half(t: f32, side: f32, lower: bool) -> V3 { let p = arch(t, lower); head(p.x * side, p.y, p.z) }
+
+@export("g_mouth")
+pub fn g_mouth(mut v: [f32], mut ix: [u32]) -> u32 {
+    let c = Pot { n: 0, k: 0 }
+    // place, width, depth, length, bluntness. Upper: 3 incisors, canine, 3 premolars, molar. Lower: 3, 1, 2, 1.
+    let t: [f32; 75] = [
+        0.045f32, 0.085f32, 0.075f32, 0.24f32, 3.2f32, 0.125f32, 0.090f32, 0.080f32, 0.26f32, 3.0f32, 0.205f32, 0.105f32, 0.095f32, 0.34f32, 2.2f32,
+        0.385f32, 0.195f32, 0.165f32, 1.08f32, 1.7f32,
+        0.545f32, 0.090f32, 0.075f32, 0.18f32, 2.0f32, 0.640f32, 0.240f32, 0.110f32, 0.46f32, 1.4f32, 0.765f32, 0.350f32, 0.130f32, 0.60f32, 1.5f32, 0.880f32, 0.100f32, 0.090f32, 0.16f32, 2.4f32,
+        0.050f32, 0.065f32, 0.065f32, 0.18f32, 3.2f32, 0.135f32, 0.070f32, 0.070f32, 0.20f32, 3.0f32, 0.215f32, 0.080f32, 0.080f32, 0.24f32, 2.4f32,
+        0.360f32, 0.170f32, 0.150f32, 0.86f32, 1.7f32,
+        0.585f32, 0.200f32, 0.095f32, 0.36f32, 1.4f32, 0.690f32, 0.230f32, 0.105f32, 0.44f32, 1.4f32, 0.810f32, 0.270f32, 0.110f32, 0.50f32, 1.5f32]
+    for k in 0..15u64 {
+        let lower = k >= 8
+        let o = k * 5
+        let up = v3(0.0, if lower { 1.0f32 } else { -1.0f32 }, 0.0)
+        let fang = k == 3 || k == 11
+        for s in 0..2u64 {
+            let side = if s == 0 { 1.0f32 } else { -1.0f32 }
+            let p = half(t[o], side, lower).mad(up, 0.17)
+            let g = half(t[o] + 0.02f32, side, lower).sub(half(t[o] - 0.02f32, side, lower)).norm()
+            let lean = if fang { v3(0.05f32 * side, 0.0, if lower { -0.10f32 } else { -0.20f32 }) } else { v3(0.0, 0.0, -0.06) }
+            let u = if fang && lower { v3(0.13f32 * side, 1.0, 0.10).norm() } else { up }
+            tooth(mut v, mut ix, mut c, p, u, lean, g, t[o + 1], t[o + 2], t[o + 3], t[o + 4], if lower { 1.0f32 } else { 0.0f32 })
+        }
+    }
+    // Gums: a bead along each jaw, scalloped where teeth stand.
+    for q in 0..2u64 {
+        let lower = q == 1
+        let first = c.n
+        for i in 0..81u64 {
+            let s = i.to_f32() / 40.0f32 - 1.0f32
+            let side = signf(s)
+            let a = half(absf(s), side, lower)
+            let b = half(absf(s) + 0.02f32, side, lower)
+            let g = if absf(s) < 0.012 { v3(1.0, 0.0, 0.0) } else { b.sub(a).mul(side).norm() }
+            let w = g.cross(v3(0.0, 1.0, 0.0)).norm()
+            let bump = 0.0f32
+            for k in (if lower { 8u64 } else { 0u64 })..(if lower { 15u64 } else { 8u64 }) { bump = maxf(bump, std.f32.exp(-(absf(s) - t[k * 5]) * (absf(s) - t[k * 5]) * 900.0f32)) }
+            for j in 0..12u64 {
+                let r = j.to_f32() / 12.0f32 * TAU
+                let n = w.mul(cosf(r)).mad(v3(0.0, 1.0, 0.0), sinf(r))
+                point(mut v, mut c, a.mad(w, cosf(r) * ((if lower { 0.15f32 } else { 0.19f32 }) + 0.035f32 * bump)).mad(v3(0.0, 1.0, 0.0), sinf(r) * 0.24f32), n, if lower { 1.0f32 } else { 0.0f32 }, 6.0, bump)
+            }
+        }
+        weave(mut ix, mut c, first, 81, 12)
+    }
+    // Tongue: broad and thin, grooved down the middle, its tip behind the lower teeth.
+    let first = c.n
+    for i in 0..31u64 {
+        let a = i.to_f32() / 30.0f32 * PI
+        for j in 0..20u64 {
+            let b = j.to_f32() / 20.0f32 * TAU
+            let d = v3(sinf(a) * cosf(b), sinf(a) * sinf(b), cosf(a))
+            let up = maxf(0.0, d.y)
+            let p = head(d.x * 0.60f32, -2.25f32 + d.y * 0.22f32 - 0.09f32 * up * std.f32.exp(-d.x * d.x * 30.0f32) + 0.12f32 * smooth(0.5, 1.0, d.z), 2.75f32 + d.z * 1.38f32)
+            point(mut v, mut c, p, v3(d.x / 0.60f32, d.y / 0.22f32, d.z / 1.38f32).norm(), 1.0, 7.0, d.x)
+        }
+    }
+    weave(mut ix, mut c, first, 31, 20)
+    c.k.to_u32()
+}
+
+/// Height of the line between the lips, in the head's own space.
+pub fn lip_line(ax: f32, z: f32) -> f32 { -2.03f32 - 0.22f32 * smooth(0.0, 0.65, ax) + 0.42f32 * smooth(4.3, 2.6, z) }
+const LIP_A: f32 = 1.42f32
+/// Where the skin meets the lip line, looking out at angle a from inside the mouth.
+fn lip(s: [f32], m: u64, a: f32, off: f32) -> V3 {
+    let lo = 0.2f32
+    let hi = 4.2f32
+    let p = v3(0.0, 0.0, 0.0)
+    for _k in 0..22u64 {
+        let r = (lo + hi) * 0.5f32
+        let x = sinf(a) * r
+        let z = 2.55f32 + cosf(a) * r
+        p = head(x, lip_line(absf(x), z) + off, z)
+        if skin(s, m, p) < 0.0 { lo = r } else { hi = r }
+    }
+    p
+}
+/// The lining: a bag sewn to both lips, rising to the palate, sinking under the tongue and closing at the throat.
+/// Its rim moves by the same rule as the lips (jaw -1 above, -2 below), so it can never come away from them.
+@export("g_lining")
+pub fn g_lining(s: [f32], solids: u32, mut v: [f32], mut ix: [u32]) -> u32 {
+    let c = Pot { n: 0, k: 0 }
+    let m = solids.to_u64()
+    let ring = 130u64
+    let rows = 26u64
+    for i in 0..rows {
+        let u = i.to_f32() / 25.0f32
+        let t = u * u
+        for j in 0..ring {
+            let top = j < 65
+            let f = if top { j.to_f32() / 32.0f32 - 1.0f32 } else { 1.0f32 - (j - 65).to_f32() / 32.0f32 }
+            let sg = if top { 1.0f32 } else { -1.0f32 }
+            let e = lip(s, m, f * LIP_A, sg * 0.125f32).sub(head(0.0, 0.0, 0.0))
+            let arc = sqrtf(maxf(0.0, 1.0f32 - f * f))
+            let y = e.y + sg * arc * (if top { 0.66f32 } else { 0.50f32 }) * smooth(0.0, 0.06, t)
+            let shut = smooth(0.55, 1.0, t)
+            let end = smooth(1.0, 0.8, t)
+            let p = head(e.x * (0.985f32 - 0.55f32 * t) * end, mixf(y, -1.9f32 + sg * arc * 0.3f32 * end, shut), mixf(e.z - 0.03f32, 0.2, t))
+            // Keep it under the skin.
+            if i > 0 { for _k in 0..3u64 {
+                let d = skin(s, m, p) + 0.16f32 * minf(1.0, i.to_f32() / 4.0f32)
+                if d > 0.0 { p = p.mad(slope(s, m, p, 0.05), -d) }
+            } }
+            let n = v3(-e.x * 0.5f32, -sg * (0.3f32 + arc), 0.25).norm()
+            point(mut v, mut c, p, n, if !top { -2.0f32 } else if i < 7 { -1.0f32 } else { 0.5f32 - 0.5f32 * sqrtf(arc) }, 8.0, 0.0)
+        }
+    }
+    weave(mut ix, mut c, 0, rows, ring)
+    c.k.to_u32()
+}
+/// The dark edges of the lips, one just above the line and one just below, laid on the skin.
+@export("g_lips")
+pub fn g_lips(s: [f32], solids: u32, mut v: [f32], mut ix: [u32]) -> u32 {
+    let c = Pot { n: 0, k: 0 }
+    let m = solids.to_u64()
+    for q in 0..2u64 {
+        let first = c.n
+        let off = if q == 0 { 0.125f32 } else { -0.125f32 }
+        let last = v3(0.0, 0.0, 0.0)
+        for i in 0..97u64 {
+            let a = (i.to_f32() / 48.0f32 - 1.0f32) * LIP_A
+            let d = v3(sinf(a), 0.0, cosf(a))
+            let p = lip(s, m, a, off)
+            let n = slope(s, m, p, 0.06)
+            let g = v3(d.z, 0.0, -d.x)
+            let w = n.cross(g).norm()
+            let thick = 0.085f32 * smooth(LIP_A, LIP_A - 0.3f32, absf(a)) + 0.012f32
+            for j in 0..8u64 {
+                let r = j.to_f32() / 8.0f32 * TAU
+                let e = n.mul(cosf(r) * 0.8f32).mad(w, sinf(r))
+                point(mut v, mut c, p.mad(n, -0.035).mad(e, thick), e.norm(), if q == 0 { 1.0f32 } else { -1.0f32 }, 4.0, 0.0)
+                v[(c.n - 1) * VS + 15] = 0.0
+            }
+        }
+        weave(mut ix, mut c, first, 97, 8)
+    }
+    c.k.to_u32()
+}

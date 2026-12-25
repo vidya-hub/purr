@@ -1,0 +1,5 @@
+dist/
+.blood/
+.DS_Store
+.vercel
+.env*

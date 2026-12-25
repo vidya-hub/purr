@@ -1,0 +1,1 @@
+Package { name: "cat", ffi: Ffi { symbols: ["g_*"] } }

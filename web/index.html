@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Purr</title><meta name="description" content="A cat, drawn hair by hair in your browser. Written in Blood.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path d='M4 4l8 6h8l8-6v14a12 11 0 0 1-24 0z' fill='%23a9713d'/><circle cx='11' cy='18' r='2.4' fill='%23d9e27a'/><circle cx='21' cy='18' r='2.4' fill='%23d9e27a'/></svg>">
+<style>
+html,body{margin:0;height:100%;background:#17120f;color:#f5efe6;font:16px/1.4 "Avenir Next",Avenir,"Segoe UI",system-ui,sans-serif;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;outline:none}
+button{font:inherit;color:inherit;border:0;border-radius:10px;background:rgba(28,21,17,.72);height:44px;padding:0 16px;font-weight:600;cursor:pointer;touch-action:manipulation}
+button:hover{background:rgba(58,44,35,.85)}button:focus-visible,input:focus-visible{outline:2px solid #f3c98b;outline-offset:2px}
+button[aria-pressed=true]{background:#f0dcc0;color:#2a1d14}
+#menu{position:fixed;z-index:3;right:max(18px,env(safe-area-inset-right));top:max(18px,env(safe-area-inset-top))}
+#panel{position:fixed;z-index:2;right:max(18px,env(safe-area-inset-right));top:calc(max(18px,env(safe-area-inset-top)) + 54px);width:min(300px,calc(100vw - 36px));max-height:calc(100dvh - 100px);overflow:auto;box-sizing:border-box;padding:16px;border-radius:14px;background:rgba(28,21,17,.82);touch-action:pan-y}
+body:not(.open) #panel{display:none}
+#panel h2{font-size:14px;margin:14px 0 8px;font-weight:600;opacity:.8}#panel h2:first-child{margin-top:0}
+.row{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.row.two{grid-template-columns:1fr 1fr}.row button{padding:0 4px;font-size:14px}
+input[type=range]{width:100%;height:32px;margin:0;accent-color:#f0dcc0}
+#windrow{display:grid;grid-template-columns:112px 1fr;gap:14px;align-items:center;font-size:14px}#windrow p{margin:2px 0 8px;opacity:.8;line-height:1.3}#calm{height:36px;padding:0 12px;font-size:14px}
+#wind{width:112px;height:112px;border-radius:50%;touch-action:none;cursor:grab}#wind:active{cursor:grabbing}#wind:focus-visible{outline:2px solid #f3c98b;outline-offset:2px}#wind svg{display:block;width:100%;height:100%;overflow:visible}#wind circle{fill:none;stroke:#f5efe6;stroke-opacity:.35;stroke-width:1.5}#wind #hub{fill:#f0dcc0;stroke:none}#shaft{stroke:#f0dcc0;stroke-width:4}#tip{fill:#f0dcc0}
+#hint{position:fixed;left:0;right:0;bottom:max(26px,env(safe-area-inset-bottom));margin:0 auto;width:fit-content;max-width:calc(100vw - 40px);text-align:center;text-shadow:0 1px 6px #000a;pointer-events:none;transition:opacity .8s}
+#hint.gone{opacity:0}
+#load{position:fixed;z-index:4;inset:0;display:grid;place-content:center;text-align:center;background:#17120f;transition:opacity .7s;font-size:18px}
+#load.gone{opacity:0;pointer-events:none}
+.finger{display:none}@media (pointer:coarse){.finger{display:inline}.mouse{display:none}}
+</style>
+</head>
+<body>
+<canvas id="c" tabindex="0" aria-label="A cat sitting in window light. It watches the pointer and purrs when stroked."></canvas>
+<p id="hint"><span class="mouse">Drag on the cat to stroke it. Drag beside it to look around, and scroll to move closer.</span><span class="finger">Stroke the cat. Drag beside it to look around, and pinch to move closer.</span></p>
+<button id="menu" aria-expanded="false" aria-controls="panel">Menu</button>
+<section id="panel" aria-label="Menu">
+<h2>View</h2><div class="row" id="views"><button>Whole cat</button><button>Face</button><button>Eyes</button></div>
+<h2>Mouth</h2><div class="row two"><button id="yawn">Yawn</button><button id="teeth" aria-pressed="false">Show teeth</button></div>
+<h2>Coat</h2><div class="row" id="coats"><button>Tabby</button><button>Ginger</button><button>Silver</button><button>Black</button><button>White</button></div>
+<h2><label for="light">Light</label></h2><input id="light" type="range" min="0" max="1" step="0.01" value="0.6">
+<h2 id="windname">Wind</h2><div id="windrow"><div id="wind" role="slider" tabindex="0" aria-labelledby="windname" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><svg viewBox="-50 -50 100 100" aria-hidden="true"><circle r="46"/><circle r="23"/><g id="arrow"><path d="M0 0V-1" id="shaft"/><path d="M-7 5L0-7L7 5Z" id="tip"/></g><circle r="4" id="hub"/></svg></div><div><b id="windsay">Light breeze</b><p>Drag to aim it. Further from the middle blows harder.</p><button id="calm">Still air</button></div></div>
+<h2><label for="volume">Purr volume</label></h2><input id="volume" type="range" min="0" max="1" step="0.01" value="0.55"><button id="sound" aria-pressed="true" style="width:100%">Purring on</button>
+</section>
+<div id="load" role="status"><span id="status">Waking the cat</span></div>
+<script type="module" src="main.js"></script>
+</body>
+</html>

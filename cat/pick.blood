@@ -1,0 +1,169 @@
+namespace cat
+
+// Hair is kept in patches of 64 neighbours. Each frame picks the patches in view and how many hairs to grow from
+// each root there, so the same number of hairs covers the whole cat from afar or one cheek up close.
+pub const PATCH: u64 = 64
+const BS: u64 = 12        // a patch: 0 centre, 3 radius, 4 mean normal, 7 spread, 8 neck, 9 spacing, 10 length, 11 loose
+
+fn spread3(x: u32) -> u32 {
+    let v = 0u32
+    for i in 0..7u32 { v = v | (((x >> i) & 1u32) << (i * 3u32)) }
+    v
+}
+fn cell(x: f32) -> u32 { clampf(x * 2.0f32 + 64.0f32, 0.0, 127.0).to_u32() }
+/// Puts neighbours together. t holds four numbers for each hair.
+@export("g_sort")
+pub fn g_sort(h: [f32], n: u32, mut t: [u32], mut o: [f32]) {
+    let m = n.to_u64()
+    for i in 0..m {
+        let w = i * 16
+        let side = (if h[w + 8] > 0.0 { 1u32 } else { 0u32 }) + (if h[w + 9] > 0.0 { 2u32 } else { 0u32 }) + (if h[w + 10] > 0.0 { 4u32 } else { 0u32 })
+        t[i] = ((spread3(cell(h[w])) | (spread3(cell(h[w + 1] - 16.0f32)) << 1u32) | (spread3(cell(h[w + 2])) << 2u32)) << 3u32) | side
+        t[m + i] = i.to_u32()
+    }
+    let count: [u32; 256] = [0u32; 256]
+    for pass in 0..4u64 {
+        let a = if pass % 2 == 0 { 0u64 } else { 2 * m }
+        let b = if pass % 2 == 0 { 2 * m } else { 0u64 }
+        let s = (pass * 8).to_u32()
+        for i in 0..256u64 { count[i] = 0u32 }
+        for i in 0..m { count[((t[a + i] >> s) & 255u32).to_u64()] += 1u32 }
+        let sum = 0u32
+        for i in 0..256u64 {
+            let c = count[i]
+            count[i] = sum
+            sum += c
+        }
+        for i in 0..m {
+            let k = ((t[a + i] >> s) & 255u32).to_u64()
+            let j = count[k].to_u64()
+            count[k] += 1u32
+            t[b + j] = t[a + i]
+            t[b + m + j] = t[a + m + i]
+        }
+    }
+    // Shuffle inside each patch, so any part of a patch is an even sample of it.
+    let r = Rng { s: 77u32 }
+    let whole = m / PATCH
+    for b in 0..whole {
+        let i = PATCH
+        while i > 1 {
+            i -= 1
+            let j = (r.next() * (i + 1).to_f32()).to_u64()
+            if j > i { j = i }
+            let x = t[m + b * PATCH + i]
+            t[m + b * PATCH + i] = t[m + b * PATCH + j]
+            t[m + b * PATCH + j] = x
+        }
+    }
+    for i in 0..m {
+        let k = t[m + i].to_u64() * 16
+        for q in 0..16u64 { o[i * 16 + q] = h[k + q] }
+    }
+}
+@export("g_patches")
+pub fn g_patches(h: [f32], n: u32, mut o: [f32]) -> u32 {
+    let m = n.to_u64() / PATCH
+    for b in 0..m {
+        let c = v3(0.0, 0.0, 0.0)
+        let d = v3(0.0, 0.0, 0.0)
+        let w = b * BS
+        for q in 0..BS { o[w + q] = 0.0 }
+        for i in 0..PATCH {
+            let k = (b * PATCH + i) * 16
+            c = c.add(v3(h[k], h[k + 1], h[k + 2]))
+            d = d.add(v3(h[k + 8], h[k + 9], h[k + 10]))
+            let whole = std.f32.floor(h[k + 12])
+            o[w + 8] += (h[k + 12] - whole) / 64.0f32
+            o[w + 9] += whole * 0.001f32 / 64.0f32
+            o[w + 10] += h[k + 3] / 64.0f32
+            if h[k + 13] > 0.0 || h[k + 11] != 0.0 { o[w + 11] = 1.6 }
+        }
+        c = c.mul(1.0f32 / 64.0f32)
+        d = d.norm()
+        let far = 0.0f32
+        let low = 1.0f32
+        for i in 0..PATCH {
+            let k = (b * PATCH + i) * 16
+            far = maxf(far, v3(h[k], h[k + 1], h[k + 2]).sub(c).len() + h[k + 3])
+            low = minf(low, d.dot(v3(h[k + 8], h[k + 9], h[k + 10])))
+        }
+        o[w] = c.x
+        o[w + 1] = c.y
+        o[w + 2] = c.z
+        o[w + 3] = far
+        o[w + 4] = d.x
+        o[w + 5] = d.y
+        o[w + 6] = d.z
+        o[w + 7] = sqrtf(maxf(0.0, 1.0f32 - low * low)) + (if low < 0.0 { 1.0f32 } else { 0.0f32 })
+    }
+    m.to_u32()
+}
+/// Fills o with (patch, which hair of each root, hairs wanted from each root, how much wider to draw them) and returns how many.
+/// info: 1 patches wanted before the budget.
+@export("g_pick")
+pub fn g_pick(s: [f32], b: [f32], n: u32, budget: u32, high: f32, mut o: [f32], mut info: [f32], mut want: [f32]) -> u32 {
+    let c = eye_of(s)
+    let turn = head_turn(s)
+    let ta = turn.len()
+    let ax = if ta > 0.0001 { turn.mul(1.0f32 / ta) } else { v3(0.0, 1.0, 0.0) }
+    let kx = sqrtf(1.0f32 + c.tx * c.tx)
+    let ky = sqrtf(1.0f32 + c.ty * c.ty)
+    let sum = 0.0f32
+    for i in 0..n.to_u64() {
+        want[i] = 0.0
+        let w = i * BS
+        let p = neck_at().add(spin(v3(b[w], b[w + 1], b[w + 2]).sub(neck_at()), ax, ta * b[w + 8]))
+        let d = spin(v3(b[w + 4], b[w + 5], b[w + 6]), ax, ta * b[w + 8])
+        // Round an open mouth the skin moves too far to rule a patch out by where it rests.
+        let jaw = s[MOUTH] > 0.02 && b[w] < 4.2 && b[w] > -4.2 && b[w + 1] < HY + 0.2f32 && b[w + 1] > HY - 6.0f32 && b[w + 2] > HZ - 1.4f32
+        let r = b[w + 3] + b[w + 11] + 0.4f32 + (if jaw { 3.5f32 } else { 0.0f32 })
+        let q = p.sub(c.at)
+        let z = q.dot(c.f)
+        if z < -r { continue }
+        if absf(q.dot(c.r)) > z * c.tx + r * kx || absf(q.dot(c.u)) > z * c.ty + r * ky { continue }
+        let l = maxf(q.len(), 0.5)
+        if !jaw && q.dot(d) * -1.0f32 / l + b[w + 7] + b[w + 11] * 0.5f32 < -0.55 { continue }
+        // Enough hairs to lie nine deep, but no more than the pixels can show.
+        let gap = maxf(b[w + 9], 0.004)
+        let lies = b[w + 10] * 0.80f32 * 0.0056f32 / (gap * gap)
+        let ppc = high / (2.0f32 * c.ty * maxf(z, 4.0))
+        let m = clampf(minf(9.0f32 / maxf(lies, 0.01), 1.6f32 * gap * gap * ppc * ppc), 0.8, 40.0)
+        if jaw { m = minf(m * (1.0f32 + 1.6f32 * s[MOUTH]), 40.0) }      // stretched skin needs more
+        want[i] = m
+        sum += m
+    }
+    // The largest share of every wish that still fits the budget, counting whole patches.
+    let lo = 0.0f32
+    let k = 1.0f32
+    let hi = 1.0f32
+    for step in 0..12u64 {
+        let c2 = 0.0f32
+        for i in 0..n.to_u64() { if want[i] > 0.0 { c2 += std.f32.ceil(maxf(0.34, want[i] * k)) } }
+        if c2 <= budget.to_f32() { lo = k; if step == 0 { break } } else { hi = k }
+        k = (lo + hi) * 0.5f32
+    }
+    k = lo
+    info[0] = 1.0
+    info[1] = sum
+    let u = 0u64
+    let room = minf(budget.to_f32(), (o.len() / 4).to_f32()).to_u64()
+    for i in 0..n.to_u64() {
+        if want[i] <= 0.0 { continue }
+        let m = maxf(0.34, want[i] * k)
+        // Whatever is still missing from a full coat is made up in width.
+        let gap = maxf(b[i * BS + 9], 0.004)
+        let lies = b[i * BS + 10] * 0.80f32 * 0.0056f32 / (gap * gap)
+        let wide = clampf(5.5f32 / (m * maxf(lies, 0.01)), 1.0, 12.0)
+        let j = 0.0f32
+        while j < m && u < room {
+            o[u * 4] = i.to_f32()
+            o[u * 4 + 1] = j
+            o[u * 4 + 2] = m
+            o[u * 4 + 3] = wide
+            u += 1
+            j += 1.0
+        }
+    }
+    u.to_u32()
+}

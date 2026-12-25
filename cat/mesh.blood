@@ -1,0 +1,215 @@
+namespace cat
+
+// Turns the skin into triangles (surface nets), then scatters hair roots over them.
+// A vertex, 20 floats: 0 position, 3 normal, 6 fur direction, 9 length, 10 lift, 11 density, 12 neck,
+// 13 ear or tail, 14 dark, 15 white, 16 warm, 17 material, 18 lid, 19 open sky
+pub const VS: u64 = 20
+
+/// Meshes the box from `lo`, `nx` by `ny` by `nz` cells of size `h`, into v and ix.
+/// part 0 keeps what is below the neck join, part 1 what is above. Returns the index count.
+@export("g_mesh")
+pub fn g_mesh(s: [f32], solids: u32, part: u32, h: f32, lx: f32, ly: f32, lz: f32, nx: u32, ny: u32, nz: u32, mut g: [f32], mut id: [u32], mut v: [f32], mut ix: [u32], mut out: [u32]) -> u32 {
+    let n = solids.to_u64()
+    let sx = nx.to_u64()
+    let sy = ny.to_u64()
+    let sz = nz.to_u64()
+    let row = sx
+    let slab = sx * sy
+    if g.len() < slab * sz || id.len() < slab * sz { return 0 }
+    // Distances, a block at a time: blocks far from the skin are filled with one sample.
+    let b = 6u64
+    let bz = 0u64
+    while bz < sz {
+        let by = 0u64
+        while by < sy {
+            let bx = 0u64
+            while bx < sx {
+                let mid = h * (b.to_f32() - 1.0f32) * 0.5f32
+                let c = skin(s, n, v3(lx + bx.to_f32() * h + mid, ly + by.to_f32() * h + mid, lz + bz.to_f32() * h + mid))
+                let far = absf(c) > h * b.to_f32() * 1.7f32 + 0.5f32
+                for k in bz..(if bz + b < sz { bz + b } else { sz }) {
+                    for j in by..(if by + b < sy { by + b } else { sy }) {
+                        for i in bx..(if bx + b < sx { bx + b } else { sx }) {
+                            g[k * slab + j * row + i] = if far { c } else { skin(s, n, v3(lx + i.to_f32() * h, ly + j.to_f32() * h, lz + k.to_f32() * h)) }
+                        }
+                    }
+                }
+                bx += b
+            }
+            by += b
+        }
+        bz += b
+    }
+    let nv = 0u64
+    let ni = 0u64
+    for k in 0..(sz - 1) { for j in 0..(sy - 1) { for i in 0..(sx - 1) {
+        let at = k * slab + j * row + i
+        id[at] = 4294967295u32
+        let mask = 0u32
+        for q in 0..8u64 {
+            if g[at + (q & 1) + ((q >> 1) & 1) * row + (q >> 2) * slab] < 0.0 { mask = mask | (1u32 << q.to_u32()) }
+        }
+        if mask == 0u32 || mask == 255u32 { continue }
+        let c = v3(0.0, 0.0, 0.0)
+        let m = 0.0f32
+        for a in 0..8u64 { for ax in 0..3u64 {
+            let step = 1u64 << ax
+            if a & step != 0 { continue }
+            let z = a + step
+            let ga = g[at + (a & 1) + ((a >> 1) & 1) * row + (a >> 2) * slab]
+            let gz = g[at + (z & 1) + ((z >> 1) & 1) * row + (z >> 2) * slab]
+            if (ga < 0.0) == (gz < 0.0) { continue }
+            let t = ga / (ga - gz)
+            c = c.add(v3((a & 1).to_f32() + (if ax == 0 { t } else { 0.0f32 }), ((a >> 1) & 1).to_f32() + (if ax == 1 { t } else { 0.0f32 }), (a >> 2).to_f32() + (if ax == 2 { t } else { 0.0f32 })))
+            m += 1.0
+        } }
+        let p = v3(lx + (i.to_f32() + c.x / m) * h, ly + (j.to_f32() + c.y / m) * h, lz + (k.to_f32() + c.z / m) * h)
+        // Settle onto the true surface.
+        let nor = slope(s, n, p, h * 0.5f32)
+        p = p.mad(nor, -clampf(skin(s, n, p), -h, h) * 0.8f32)
+        if (nv + 1) * VS > v.len() { return 0 }
+        id[at] = nv.to_u32()
+        write_vertex(s, n, p, nor, mut v, nv)
+        nv += 1
+    } } }
+    for k in 1..(sz - 1) { for j in 1..(sy - 1) { for i in 1..(sx - 1) {
+        let at = k * slab + j * row + i
+        let a = g[at] < 0.0
+        let y = ly + j.to_f32() * h + (lz + k.to_f32() * h - 3.0f32) * 0.3f32
+        if (part == 0 && y > HY - 5.0f32) || (part == 1 && y < HY - 5.6f32) { continue }
+        for ax in 0..3u64 {
+            let step = if ax == 0 { 1u64 } else if ax == 1 { row } else { slab }
+            let z = g[at + step] < 0.0
+            if a == z { continue }
+            let u = if ax == 0 { row } else if ax == 1 { slab } else { 1u64 }
+            let w = if ax == 0 { slab } else if ax == 1 { 1u64 } else { row }
+            let q0 = id[at - u - w]
+            let q1 = id[at - w]
+            let q2 = id[at]
+            let q3 = id[at - u]
+            if ni + 6 > ix.len() { return 0 }
+            if a {
+                ix[ni] = q0; ix[ni + 1] = q1; ix[ni + 2] = q2; ix[ni + 3] = q0; ix[ni + 4] = q2; ix[ni + 5] = q3
+            } else {
+                ix[ni] = q0; ix[ni + 1] = q2; ix[ni + 2] = q1; ix[ni + 3] = q0; ix[ni + 4] = q3; ix[ni + 5] = q2
+            }
+            ni += 6
+        }
+    } } }
+    out[0] = nv.to_u32()
+    ni.to_u32()
+}
+
+fn write_vertex(s: [f32], n: u64, p: V3, nor: V3, mut v: [f32], i: u64) {
+    let c = coat(s, n, p, nor)
+    let o = i * VS
+    v[o] = p.x
+    v[o + 1] = p.y
+    v[o + 2] = p.z
+    v[o + 3] = nor.x
+    v[o + 4] = nor.y
+    v[o + 5] = nor.z
+    v[o + 6] = c.flow.x
+    v[o + 7] = c.flow.y
+    v[o + 8] = c.flow.z
+    v[o + 9] = c.len
+    v[o + 10] = c.lift
+    v[o + 11] = c.dens
+    v[o + 12] = c.neck
+    v[o + 13] = c.code
+    v[o + 14] = c.dark
+    v[o + 15] = c.white
+    v[o + 16] = c.warm
+    v[o + 17] = c.mat
+    v[o + 18] = c.lid
+    // How much sky it sees: how fast the skin falls away, and the floor.
+    let open = 1.0f32
+    let w = 0.30f32
+    let r = 0.5f32
+    for _k in 0..4u64 {
+        let q = p.mad(nor, r)
+        open -= maxf(0.0, r - minf(skin(s, n, q), maxf(q.y, 0.0) + 0.3f32)) / r * w
+        r *= 2.0
+        w *= 0.8
+    }
+    v[o + 19] = clampf(open, 0.05, 1.0)
+}
+
+/// Scatters `want` hairs in proportion to area and density, and shuffles them so any prefix is an even sample.
+/// A hair, 16 floats: 0 root, 3 length, 4 direction, 7 sky (whole, of 63) + lift, 8 normal, 11 lid,
+/// 12 neck + gap, 13 ear or tail, 14 dark, 15 warm (whole, of 63) + white
+@export("g_hairs")
+pub fn g_hairs(v: [f32], ix: [u32], want: u32, seed: u32, mut o: [f32]) -> u32 {
+    let tris = ix.len() / 3
+    let total = 0.0f64
+    for t in 0..tris { total += weigh(v, ix, t).to_f64() }
+    if total <= 0.0 { return 0 }
+    let per = (want.to_f64() / total).to_f32()
+    let r = Rng { s: seed }
+    let carry = 0.5f32
+    let n = 0u64
+    for t in 0..tris {
+        carry += weigh(v, ix, t) * per
+        while carry >= 1.0 {
+            carry -= 1.0
+            if (n + 1) * 16 > o.len() { break }
+            let a = r.next()
+            let b = r.next()
+            if a + b > 1.0 { a = 1.0f32 - a; b = 1.0f32 - b }
+            let c = 1.0f32 - a - b
+            let i = ix[t * 3].to_u64() * VS
+            let j = ix[t * 3 + 1].to_u64() * VS
+            let k = ix[t * 3 + 2].to_u64() * VS
+            let e: [f32; 20] = [0.0f32; 20]
+            for q in 0..VS { e[q] = v[i + q] * c + v[j + q] * a + v[k + q] * b }
+            // Ear and tail numbers cannot be averaged across a join.
+            let big = if c > a && c > b { i } else if a > b { j } else { k }
+            e[13] = v[big + 13]
+            let f = v3(e[6], e[7], e[8]).norm()
+            let m = v3(e[3], e[4], e[5]).norm()
+            let w = n * 16
+            o[w] = e[0]
+            o[w + 1] = e[1]
+            o[w + 2] = e[2]
+            o[w + 3] = e[9]
+            o[w + 4] = f.x
+            o[w + 5] = f.y
+            o[w + 6] = f.z
+            o[w + 7] = std.f32.floor(e[19] * 63.0f32) + clampf(e[10], 0.0, 0.99)
+            o[w + 8] = m.x
+            o[w + 9] = m.y
+            o[w + 10] = m.z
+            o[w + 11] = e[18]
+            // With the neck weight goes the gap to the next root, in hundredths of a millimetre.
+            let dens = maxf(0.02, e[11]) * per
+            o[w + 12] = std.f32.floor(clampf(1000.0f32 / sqrtf(dens), 1.0, 900.0)) + clampf(e[12], 0.0, 0.999)
+            o[w + 13] = e[13]
+            o[w + 14] = e[14]
+            o[w + 15] = std.f32.floor(e[16] * 63.0f32) + clampf(e[15], 0.0, 0.99)
+            n += 1
+        }
+    }
+    let i = n
+    while i > 1 {
+        i -= 1
+        let j = (r.next() * (i + 1).to_f32()).to_u64()
+        if j > i { j = i }
+        for q in 0..16u64 {
+            let x = o[i * 16 + q]
+            o[i * 16 + q] = o[j * 16 + q]
+            o[j * 16 + q] = x
+        }
+    }
+    n.to_u32()
+}
+fn weigh(v: [f32], ix: [u32], t: u64) -> f32 {
+    let a = ix[t * 3].to_u64() * VS
+    let b = ix[t * 3 + 1].to_u64() * VS
+    let c = ix[t * 3 + 2].to_u64() * VS
+    let p = v3(v[a], v[a + 1], v[a + 2])
+    let q = v3(v[b], v[b + 1], v[b + 2]).sub(p)
+    let r = v3(v[c], v[c + 1], v[c + 2]).sub(p)
+    let d = (v[a + 11] + v[b + 11] + v[c + 11]) / 3.0f32
+    if v[a + 11] <= 0.0 || v[b + 11] <= 0.0 || v[c + 11] <= 0.0 { return 0.0 }
+    q.cross(r).len() * 0.5f32 * d
+}
